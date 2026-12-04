@@ -1,0 +1,1367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>金融风控报表智能体</title>
+<style>
+:root {
+  --ink: #10223a;
+  --muted: #66788f;
+  --line: #e3e9f2;
+  --bg: #f4f7fb;
+  --card: #ffffff;
+  --primary: #1d4ed8;
+  --primary-dark: #173ea8;
+  --teal: #0f9d8a;
+  --red: #dc2626;
+  --amber: #b45309;
+  --shadow: 0 10px 30px rgba(16, 34, 58, 0.07);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  font-size: 14px;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button {
+  border: 1px solid var(--line);
+  background: #fff;
+  padding: 7px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color .15s, background .15s, color .15s;
+}
+button:hover { border-color: #b8c6db; background: #f8fafc; }
+button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+button.primary:hover { background: var(--primary-dark); }
+button.danger { color: var(--red); }
+button.link { border: 0; background: transparent; color: var(--primary); padding: 2px 4px; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+input, select, textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fff;
+  outline: none;
+}
+input:focus, select:focus, textarea:focus { border-color: #8fb0f5; box-shadow: 0 0 0 3px rgba(29,78,216,.08); }
+textarea { resize: vertical; min-height: 90px; }
+a { color: var(--primary); text-decoration: none; }
+
+.topbar {
+  background: #0c1b31;
+  color: #fff;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+.brand { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.brand .mark { width: 10px; height: 10px; border-radius: 3px; background: #34d399; box-shadow: 0 0 0 4px rgba(52,211,153,.15); }
+.tag { font-size: 11px; font-weight: 500; background: rgba(255,255,255,.13); padding: 2px 6px; border-radius: 5px; color: #cbd5e1; }
+.tabs { display: flex; gap: 2px; flex-wrap: wrap; flex: 1; }
+.tabs button {
+  border: 0;
+  background: transparent;
+  color: #a9bad2;
+  padding: 7px 11px;
+  border-radius: 7px;
+}
+.tabs button:hover { background: rgba(255,255,255,.08); color: #fff; }
+.tabs button.active { background: rgba(52,211,153,.16); color: #fff; }
+.key-box { display: flex; align-items: center; gap: 8px; }
+.key-box input {
+  width: 190px;
+  background: rgba(255,255,255,.08);
+  border-color: rgba(255,255,255,.18);
+  color: #fff;
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.key-box input::placeholder { color: #7f93ad; }
+.health { width: 9px; height: 9px; border-radius: 50%; background: #64748b; }
+.health.ok { background: #34d399; box-shadow: 0 0 0 4px rgba(52,211,153,.15); }
+.health.bad { background: #f87171; }
+
+main { max-width: 1240px; margin: 0 auto; padding: 22px 20px 60px; }
+.tab { display: none; }
+.tab.active { display: block; animation: fade .18s ease; }
+@keyframes fade { from { opacity: .5; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+.hero {
+  background: linear-gradient(120deg, #10243f 0%, #173f6b 55%, #0f766e 100%);
+  color: #fff;
+  border-radius: 16px;
+  padding: 24px 26px;
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  align-items: center;
+  flex-wrap: wrap;
+  box-shadow: var(--shadow);
+}
+.hero h1 { margin: 0 0 6px; font-size: 24px; letter-spacing: .5px; }
+.hero p { margin: 0; color: #c7d7ea; font-size: 13px; }
+.hero-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.hero-actions .ghost { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.25); color: #fff; }
+.hero-actions .ghost:hover { background: rgba(255,255,255,.18); }
+
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 18px 0; }
+.stat {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px 18px;
+  box-shadow: 0 3px 12px rgba(16,34,58,.04);
+}
+.stat .label { color: var(--muted); font-size: 12px; }
+.stat .value { font-size: 26px; font-weight: 700; margin-top: 4px; letter-spacing: .4px; }
+.stat .sub { color: #8a99ad; font-size: 11px; margin-top: 4px; }
+
+.grid { display: grid; gap: 16px; }
+.grid.two { grid-template-columns: 1fr 1fr; }
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px;
+  box-shadow: 0 3px 12px rgba(16,34,58,.04);
+  margin-bottom: 16px;
+}
+.card h2, .card h3 { margin: 0 0 14px; font-size: 15px; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.card-head h3 { margin: 0; }
+.muted { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.empty { color: #93a1b5; text-align: center; padding: 18px 0; font-size: 13px; }
+.form { display: grid; gap: 10px; }
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+.field.full { grid-column: 1 / -1; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px dashed var(--line);
+  align-items: center;
+  flex-wrap: wrap;
+}
+.item:first-child { border-top: 0; padding-top: 0; }
+.item-main { min-width: 220px; flex: 1; }
+.item-main strong { font-size: 13px; }
+.item-main .muted { margin-top: 3px; }
+.pill {
+  display: inline-block;
+  background: #eef3fa;
+  color: #52657c;
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 11px;
+  margin-left: 4px;
+}
+.badge { display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 11px; background: #eef3fa; color: #52657c; }
+.badge.published, .badge.success, .badge.ok { background: #e7f8f1; color: #0f766e; }
+.badge.firing, .badge.failed, .badge.error { background: #fdecec; color: var(--red); }
+.badge.acknowledged, .badge.running { background: #fff7e6; color: var(--amber); }
+.badge.closed, .badge.offline, .badge.silenced, .badge.duplicate { background: #eef1f5; color: #6b7d94; }
+.level { font-weight: 700; font-size: 11px; padding: 2px 6px; border-radius: 4px; background: #fee2e2; color: #b91c1c; margin-right: 6px; }
+.level.P2 { background: #ffedd5; color: #b45309; }
+.level.P3 { background: #e0f2fe; color: #0369a1; }
+
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th { text-align: left; color: var(--muted); font-weight: 500; padding: 8px 7px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 8px 7px; border-bottom: 1px solid #eef2f7; vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+td input { padding: 5px 7px; font-size: 12px; }
+.table-wrap { overflow-x: auto; }
+
+.check { display: inline-flex; align-items: center; gap: 6px; margin: 0 12px 8px 0; font-size: 12.5px; color: #405267; }
+.check input { width: auto; }
+.result-box { margin-top: 12px; }
+.result-head { font-size: 12.5px; color: #405267; margin-bottom: 8px; }
+pre {
+  background: #0f1c2e;
+  color: #d8e3f0;
+  padding: 12px;
+  border-radius: 8px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.55;
+  max-height: 320px;
+}
+details summary { cursor: pointer; color: var(--primary); font-size: 12px; margin-top: 8px; }
+details pre { margin-top: 8px; }
+.toast {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  max-width: 460px;
+  background: #10243f;
+  color: #fff;
+  padding: 11px 16px;
+  border-radius: 9px;
+  font-size: 13px;
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: .2s;
+  z-index: 50;
+  box-shadow: var(--shadow);
+}
+.toast.show { opacity: 1; transform: none; }
+.toast.err { background: #991b1b; }
+
+.chat-shell { background: #fff; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: var(--shadow); }
+.chat-head { padding: 16px 20px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.chat-head h2 { font-size: 16px; margin: 0; }
+.chat-log { padding: 20px; height: 460px; overflow-y: auto; background: #f8fafd; }
+.msg { max-width: 86%; margin-bottom: 14px; padding: 12px 14px; border-radius: 12px; line-height: 1.65; font-size: 13px; }
+.msg.user { margin-left: auto; background: var(--primary); color: #fff; border-bottom-right-radius: 4px; }
+.msg.assistant { background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+.msg-title { font-size: 11px; color: var(--muted); margin-bottom: 4px; letter-spacing: .5px; }
+.msg .table-wrap { margin-top: 10px; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+.msg .err { color: var(--red); }
+.chat-input { display: flex; gap: 10px; padding: 14px 16px; border-top: 1px solid var(--line); background: #fff; }
+.chat-input input { flex: 1; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.chips button { font-size: 12px; padding: 5px 9px; color: #405267; background: #f4f7fb; }
+
+.hint { font-size: 12px; color: #8a99ad; line-height: 1.65; margin: 8px 0 0; }
+.quickstart { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.step { background: #f8fafd; border: 1px solid #e8eef7; border-radius: 10px; padding: 13px; }
+.step .num { width: 22px; height: 22px; border-radius: 6px; background: #e0eafc; color: var(--primary); font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 12px; margin-bottom: 8px; }
+.step strong { font-size: 13px; display: block; margin-bottom: 4px; }
+.step span { font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+.footer-note { color: #93a1b5; font-size: 11.5px; text-align: center; padding-top: 26px; }
+@media (max-width: 900px) {
+  .stats { grid-template-columns: 1fr 1fr; }
+  .grid.two { grid-template-columns: 1fr; }
+  .quickstart { grid-template-columns: 1fr 1fr; }
+  .key-box { width: 100%; }
+  .key-box input { flex: 1; width: auto; }
+  main { padding: 16px 12px 50px; }
+  .msg { max-width: 95%; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="mark"></span>金融风控报表智能体<span class="tag">MVP</span></div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="overview" class="active">概览</button>
+    <button data-tab="datasources">数据源</button>
+    <button data-tab="metrics">指标</button>
+    <button data-tab="reports">报表</button>
+    <button data-tab="jobs">定时任务</button>
+    <button data-tab="alerts">告警</button>
+    <button data-tab="channels">通知渠道</button>
+    <button data-tab="agent">智能问答</button>
+  </nav>
+  <div class="key-box">
+    <input id="apiKey" placeholder="API Key（未启用可留空）" autocomplete="off">
+    <span class="health" id="healthDot" title="服务状态"></span>
+  </div>
+</header>
+
+<main>
+  <section class="tab active" id="tab-overview">
+    <div class="hero">
+      <div>
+        <h1>风控数据，一屏掌握</h1>
+        <p>数据源接入 · 指标口径 · 定时报表 · 分级告警 · 智能问答</p>
+      </div>
+      <div class="hero-actions">
+        <button class="ghost" onclick="switchTab('agent')">试试智能问答</button>
+        <a href="/docs" target="_blank"><button class="ghost">API 文档</button></a>
+      </div>
+    </div>
+    <div class="stats" id="statsGrid"></div>
+    <div class="grid two">
+      <div class="card">
+        <div class="card-head"><h3>最近告警</h3><button class="link" onclick="switchTab('alerts')">查看全部</button></div>
+        <div id="overviewEvents"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>任务执行</h3><button class="link" onclick="switchTab('jobs')">查看全部</button></div>
+        <div id="overviewRuns"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>快速开始</h3><span class="muted">克隆后运行 python scripts/seed_demo.py 可获得完整演示数据</span></div>
+      <div class="quickstart">
+        <div class="step"><div class="num">1</div><strong>接入数据源</strong><span>填写 SQLite 路径或 MySQL / PostgreSQL 连接，测试连通性。</span></div>
+        <div class="step"><div class="num">2</div><strong>同步并识别表</strong><span>自动读取表结构，按客户、借据、逾期等主题打标。</span></div>
+        <div class="step"><div class="num">3</div><strong>配置指标与报表</strong><span>用只读 SQL 定义口径，试算后生成报表快照。</span></div>
+        <div class="step"><div class="num">4</div><strong>定时告警通知</strong><span>Cron 调度、阈值比较、邮件 / 企微 / 公众号触达。</span></div>
+      </div>
+    </div>
+    <p class="footer-note">报表智能体 MVP · 数据查询均为只读 · 个人微信无官方 API，当前接入微信公众号模板消息</p>
+  </section>
+
+  <section class="tab" id="tab-datasources">
+    <div class="grid two">
+      <div class="card">
+        <h3>新增数据源</h3>
+        <form class="form" id="dsForm">
+          <div class="form-row">
+            <div class="field"><label>名称</label><input name="name" required placeholder="如：风控生产库"></div>
+            <div class="field"><label>类型</label>
+              <select name="type" id="dsType">
+                <option value="sqlite">SQLite</option>
+                <option value="mysql">MySQL</option>
+                <option value="postgresql">PostgreSQL</option>
+              </select>
+            </div>
+          </div>
+          <div class="field"><label>数据库 / 文件路径</label><input name="database" required placeholder="data/demo_source.db 或 risk_db"></div>
+          <div class="form-row">
+            <div class="field"><label>主机</label><input name="host" placeholder="127.0.0.1"></div>
+            <div class="field"><label>端口</label><input name="port" type="number" placeholder="3306 / 5432"></div>
+          </div>
+          <div class="form-row">
+            <div class="field"><label>用户名</label><input name="username" autocomplete="off"></div>
+            <div class="field"><label>密码</label><input name="password" type="password" autocomplete="new-password"></div>
+          </div>
+          <button class="primary" type="submit">保存数据源</button>
+          <p class="hint">密码使用 Fernet 加密后存储；查询连接会强制只读。建议为生产库单独申请只读账号。</p>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>已接入数据源</h3><button class="link" onclick="loadDatasources()">刷新</button></div>
+        <div id="dsList"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h3>表识别结果</h3>
+        <div class="actions" style="justify-content:flex-start">
+          <select id="tableDs" style="width:240px" onchange="onTableDsChange(this.value)">
+            <option value="">选择数据源</option>
+          </select>
+          <button onclick="identifyTables()">重新识别</button>
+        </div>
+      </div>
+      <div class="table-wrap" id="tableList"><p class="empty">选择数据源后查看已同步的表</p></div>
+      <datalist id="themeOptions"></datalist>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-metrics">
+    <div class="grid two">
+      <div class="card">
+        <h3>新增指标</h3>
+        <form class="form" id="metricForm">
+          <div class="form-row">
+            <div class="field"><label>指标名称</label><input name="name" required placeholder="不良贷款率"></div>
+            <div class="field"><label>指标编码</label><input name="code" required placeholder="NPL_RATE"></div>
+          </div>
+          <div class="form-row">
+            <div class="field"><label>数据源</label><select name="datasource_id" id="metricDs" required></select></div>
+            <div class="field"><label>分类</label><input name="category" value="资产质量"></div>
+          </div>
+          <div class="form-row">
+            <div class="field"><label>单位</label><input name="unit" placeholder="% / 万元 / 户"></div>
+            <div class="field"><label>小数位</label><input name="decimals" type="number" value="2" min="0" max="10"></div>
+          </div>
+          <div class="field"><label>方向</label>
+            <select name="direction">
+              <option value="down_is_good">越低越好</option>
+              <option value="up_is_good">越高越好</option>
+              <option value="none">不区分</option>
+            </select>
+          </div>
+          <div class="field"><label>口径 SQL（单条 SELECT，支持 ${biz_date} 占位符）</label>
+            <textarea name="sql_template" required placeholder="SELECT ROUND(100.0 * SUM(CASE WHEN status='BAD' THEN balance ELSE 0 END) / NULLIF(SUM(balance),0), 4) FROM loans WHERE disb_date &lt;= '${biz_date}'"></textarea>
+          </div>
+          <div class="field"><label>口径说明</label><textarea name="description" placeholder="指标业务含义、取数逻辑说明"></textarea></div>
+          <button class="primary" type="submit">保存指标</button>
+          <p class="hint">约定：指标 SQL 返回多行时，首行首个数值作为告警/报表主值。</p>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>指标库</h3><button class="link" onclick="loadMetrics()">刷新</button></div>
+        <div id="metricList"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>试算结果</h3></div>
+      <div id="metricResult"><p class="empty">点击指标列表中的「试算」查看结果</p></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-reports">
+    <div class="grid two">
+      <div class="card">
+        <h3>新增报表</h3>
+        <form class="form" id="reportForm">
+          <div class="field"><label>报表名称</label><input name="name" required placeholder="风控日报"></div>
+          <div class="field"><label>说明</label><textarea name="description" placeholder="报表用途、阅读对象"></textarea></div>
+          <div class="field"><label>选择指标</label><div id="reportMetrics"></div></div>
+          <button class="primary" type="submit">保存报表</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>报表列表</h3><button class="link" onclick="loadReports()">刷新</button></div>
+        <div id="reportList"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>快照预览</h3></div>
+      <div id="reportResult"><p class="empty">生成或预览快照后在此展示</p></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-jobs">
+    <div class="grid two">
+      <div class="card">
+        <h3>新增定时任务</h3>
+        <form class="form" id="jobForm">
+          <div class="field"><label>任务名称</label><input name="name" required placeholder="每日风控日报"></div>
+          <div class="form-row">
+            <div class="field"><label>任务类型</label>
+              <select name="type" id="jobType">
+                <option value="report">生成报表快照</option>
+                <option value="alert_check">执行告警巡检</option>
+                <option value="metadata_sync">同步数据库元数据</option>
+              </select>
+            </div>
+            <div class="field"><label>Cron 表达式</label><input name="cron" required value="0 8 * * *" placeholder="0 8 * * *"></div>
+          </div>
+          <div class="field"><label>目标 ID</label><input name="target_id" type="number" placeholder="报表任务填报表 ID；同步任务填数据源 ID"></div>
+          <div class="field"><label class="check"><input type="checkbox" name="enabled" checked> 创建后立即启用</label></div>
+          <button class="primary" type="submit">保存任务</button>
+          <p class="hint">Cron 为 5 段格式：分 时 日 月 周。例如每天 08:00 为 0 8 * * *。</p>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>任务列表</h3><button class="link" onclick="loadJobs()">刷新</button></div>
+        <div id="jobList"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>执行结果 / 运行记录</h3></div>
+      <div id="jobResult"><p class="empty">点击「立即执行」查看结果</p></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-alerts">
+    <div class="grid two">
+      <div class="card">
+        <h3>新增告警规则</h3>
+        <form class="form" id="alertForm">
+          <div class="field"><label>规则名称</label><input name="name" required placeholder="不良率超阈值"></div>
+          <div class="form-row">
+            <div class="field"><label>监控指标</label><select name="metric_id" id="alertMetric" required></select></div>
+            <div class="field"><label>告警级别</label>
+              <select name="level"><option>P0</option><option>P1</option><option selected>P2</option><option>P3</option></select>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="field"><label>比较方式</label>
+              <select name="operator" id="alertOperator">
+                <option value="gt">大于</option><option value="ge">大于等于</option>
+                <option value="lt">小于</option><option value="le">小于等于</option>
+                <option value="eq">等于</option><option value="between">介于</option>
+              </select>
+            </div>
+            <div class="field"><label>阈值 1</label><input name="threshold1" type="number" step="0.0001" required></div>
+          </div>
+          <div class="field" id="threshold2Field" style="display:none"><label>阈值 2</label><input name="threshold2" type="number" step="0.0001"></div>
+          <div class="form-row">
+            <div class="field"><label>静默期（分钟）</label><input name="silence_minutes" type="number" value="60" min="0"></div>
+            <div class="field"><label>说明</label><input name="description" placeholder="触发条件说明"></div>
+          </div>
+          <div class="field"><label>通知渠道</label><div id="alertChannels" class="muted">暂无渠道，可先保存规则或在通知渠道页创建</div></div>
+          <button class="primary" type="submit">保存规则</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>告警规则</h3><button class="link" onclick="loadAlerts()">刷新</button></div>
+        <div id="ruleList"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <h3>告警事件</h3>
+        <div class="actions"><button onclick="checkAlerts()">立即检查</button></div>
+      </div>
+      <div id="eventList"></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-channels">
+    <div class="grid two">
+      <div class="card">
+        <h3>新增通知渠道</h3>
+        <form class="form" id="channelForm">
+          <div class="form-row">
+            <div class="field"><label>渠道名称</label><input name="name" required placeholder="风控邮件组"></div>
+            <div class="field"><label>类型</label>
+              <select name="type" id="channelType">
+                <option value="email">邮件（SMTP）</option>
+                <option value="wecom">企业微信机器人</option>
+                <option value="wechat">微信公众号模板消息</option>
+              </select>
+            </div>
+          </div>
+          <div class="field"><label>渠道配置（JSON）</label>
+            <textarea name="config" id="channelConfig" required style="min-height:150px"></textarea>
+          </div>
+          <div class="field"><label class="check"><input type="checkbox" name="enabled" checked> 创建后启用</label></div>
+          <button class="primary" type="submit">保存渠道</button>
+          <p class="hint">密钥字段在数据库中加密保存，列表仅展示脱敏值。微信公众号需已认证服务号并配置模板。</p>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>渠道列表</h3><button class="link" onclick="loadChannels()">刷新</button></div>
+        <div id="channelList"></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>发送日志</h3><button class="link" onclick="loadChannels()">刷新</button></div>
+      <div id="channelLogs"></div>
+    </div>
+  </section>
+
+  <section class="tab" id="tab-agent">
+    <div class="chat-shell">
+      <div class="chat-head">
+        <div>
+          <h2>风控数据问答</h2>
+          <p class="muted" style="margin:4px 0 0">优先走指标口径；配置大模型后可对已同步表做只读 NL2SQL 查询。</p>
+        </div>
+        <div class="chips">
+          <button onclick="sendChat('昨天的不良贷款率是多少？')">不良率</button>
+          <button onclick="sendChat('生成风控日报')">生成日报</button>
+          <button onclick="sendChat('最近有哪些告警？')">最近告警</button>
+        </div>
+      </div>
+      <div class="chat-log" id="chatLog">
+        <div class="msg assistant">
+          <div class="msg-title">智能体</div>
+          你好，我可以查询指标、生成报表快照、汇总告警。试试上方的快捷问题，或在下方直接提问。
+        </div>
+      </div>
+      <form class="chat-input" id="chatForm">
+        <input id="chatInput" placeholder="例如：昨天的不良贷款率是多少？" autocomplete="off">
+        <button class="primary" type="submit">发送</button>
+      </form>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const state = { datasources: [], metrics: [], reports: [], channels: [], currentDs: null };
+const THEMES = ["客户", "账户", "借据", "还款", "逾期", "交易", "额度", "担保", "催收", "反欺诈", "其他"];
+
+const CHANNEL_EXAMPLES = {
+  email: {
+    smtp_host: "smtp.example.com",
+    smtp_port: 465,
+    use_ssl: true,
+    username: "risk@example.com",
+    password: "your-password",
+    from_addr: "risk@example.com",
+    to_addrs: ["leader@example.com"]
+  },
+  wecom: {
+    webhook_url: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx"
+  },
+  wechat: {
+    app_id: "wx-appid",
+    app_secret: "wx-secret",
+    template_id: "template-id",
+    openid: "user-openid",
+    url: ""
+  }
+};
+
+const $ = (selector) => document.querySelector(selector);
+
+function esc(value) {
+  return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[ch]));
+}
+
+function fmtNumber(value, decimals = 2) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
+  return Number(value).toLocaleString("zh-CN", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals
+  });
+}
+
+function badge(status) {
+  const labels = {
+    published: "已发布", draft: "草稿", offline: "已停用",
+    firing: "触发中", acknowledged: "已确认", closed: "已关闭",
+    success: "成功", failed: "失败", running: "运行中",
+    ok: "正常", error: "异常", no_data: "无数据", normal: "正常",
+    duplicate: "已抑制", silenced: "静默中", recovered: "已恢复"
+  };
+  return `<span class="badge ${esc(status)}">${esc(labels[status] || status)}</span>`;
+}
+
+function yesterday() {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+function askDate() {
+  const value = prompt("数据日期（YYYY-MM-DD）", yesterday());
+  if (!value) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    toast("日期格式应为 YYYY-MM-DD", false);
+    return null;
+  }
+  return value.trim();
+}
+
+let toastTimer = null;
+function toast(message, ok = true) {
+  const el = $("#toast");
+  el.textContent = message;
+  el.className = "toast show" + (ok ? "" : " err");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = "toast"; }, 3200);
+}
+
+async function api(path, options = {}) {
+  const headers = Object.assign(
+    { "Content-Type": "application/json", "X-Actor": "web-ui" },
+    options.headers || {}
+  );
+  const key = $("#apiKey").value.trim();
+  if (key) headers["X-API-Key"] = key;
+  const response = await fetch(path, Object.assign({}, options, { headers }));
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch (err) { data = text; }
+  }
+  if (!response.ok) {
+    let detail = data && data.detail ? data.detail : (typeof data === "string" ? data : "请求失败");
+    if (Array.isArray(detail)) detail = detail.map((item) => item.msg || JSON.stringify(item)).join("；");
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return data;
+}
+
+async function download(path, filename) {
+  const headers = {};
+  const key = $("#apiKey").value.trim();
+  if (key) headers["X-API-Key"] = key;
+  const response = await fetch(path, { headers });
+  if (!response.ok) throw new Error("导出失败：" + response.status);
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+function renderTable(columns, rows) {
+  if (!columns || !columns.length) return `<p class="empty">无返回列</p>`;
+  const head = columns.map((column) => `<th>${esc(column)}</th>`).join("");
+  const body = (rows || []).slice(0, 100).map((row) =>
+    `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`
+  ).join("");
+  return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${columns.length}" class="empty">无数据</td></tr>`}</tbody></table></div>`;
+}
+
+function renderQueryResult(result) {
+  const value = result.value === null || result.value === undefined
+    ? "无数据"
+    : `${fmtNumber(result.value, result.decimals === undefined ? 4 : result.decimals)} ${esc(result.unit || "")}`;
+  return `<div class="result-head">数值：<strong>${value}</strong> · ${result.elapsed_ms} ms${result.truncated ? " · 结果已截断" : ""}</div>`
+    + renderTable(result.columns, result.rows)
+    + `<details><summary>执行 SQL</summary><pre>${esc(result.sql)}</pre></details>`;
+}
+
+function fillSelect(selector, items, valueFn, labelFn, placeholder) {
+  const el = $(selector);
+  if (!el) return;
+  const current = el.value;
+  el.innerHTML = `<option value="">${esc(placeholder || "请选择")}</option>`
+    + items.map((item) => `<option value="${esc(valueFn(item))}">${esc(labelFn(item))}</option>`).join("");
+  if (current && items.some((item) => String(valueFn(item)) === current)) el.value = current;
+}
+
+function switchTab(name) {
+  document.querySelectorAll("#tabs button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.tab === name);
+  });
+  document.querySelectorAll(".tab").forEach((section) => {
+    section.classList.toggle("active", section.id === "tab-" + name);
+  });
+  const loaders = {
+    overview: loadOverview, datasources: loadDatasources, metrics: loadMetrics,
+    reports: loadReports, jobs: loadJobs, alerts: loadAlerts,
+    channels: loadChannels, agent: checkHealth
+  };
+  if (loaders[name]) {
+    loaders[name]().catch((err) => toast(err.message, false));
+  }
+}
+
+async function checkHealth() {
+  try {
+    const data = await api("/healthz");
+    $("#healthDot").className = "health ok";
+    $("#healthDot").title = "服务正常 v" + data.version;
+  } catch (err) {
+    $("#healthDot").className = "health bad";
+    $("#healthDot").title = "服务不可用";
+  }
+}
+
+async function loadOverview() {
+  const stats = await api("/api/system/stats");
+  const cards = [
+    ["数据源", stats.datasources, "已接入 " + stats.tables + " 张表"],
+    ["指标", stats.metrics, "已发布 " + stats.published_metrics + " 个"],
+    ["报表快照", stats.snapshots, stats.reports + " 张报表"],
+    ["触发中告警", stats.firing_events, stats.enabled_jobs + " 个定时任务"]
+  ];
+  $("#statsGrid").innerHTML = cards.map(([label, value, sub]) => `
+    <div class="stat"><div class="label">${label}</div><div class="value">${value}</div><div class="sub">${sub}</div></div>
+  `).join("");
+
+  $("#overviewEvents").innerHTML = (stats.recent_events || []).length
+    ? stats.recent_events.map((event) => `
+      <div class="item">
+        <div class="item-main">
+          <div><span class="level ${esc(event.level)}">${esc(event.level)}</span><strong>${esc(event.rule_name || ("规则#" + event.rule_id))}</strong></div>
+          <div class="muted">${esc(event.biz_date)} · 当前值 ${esc(event.value)} · ${esc(event.threshold_desc || "")}</div>
+        </div>
+        <div>${badge(event.status)}</div>
+      </div>`).join("")
+    : `<p class="empty">暂无告警，运行一次告警检查试试</p>`;
+
+  $("#overviewRuns").innerHTML = (stats.recent_runs || []).length
+    ? stats.recent_runs.map((run) => `
+      <div class="item">
+        <div class="item-main">
+          <div><strong>${esc(run.job_name || ("任务#" + run.job_id))}</strong></div>
+          <div class="muted">${esc(run.message || "")}</div>
+        </div>
+        <div>${badge(run.status)}</div>
+      </div>`).join("")
+    : `<p class="empty">暂无任务执行记录</p>`;
+}
+
+async function loadDatasources() {
+  state.datasources = await api("/api/datasources");
+  $("#dsList").innerHTML = state.datasources.length
+    ? state.datasources.map((ds) => `
+      <div class="item">
+        <div class="item-main">
+          <div><strong>${esc(ds.name)}</strong><span class="pill">${esc(ds.type)}</span>${badge(ds.enabled ? "ok" : "offline")}</div>
+          <div class="muted">${esc(ds.database)}${ds.host ? " · " + esc(ds.host) : ""}${ds.username ? " · " + esc(ds.username) : ""}</div>
+        </div>
+        <div class="actions">
+          <button onclick="testDatasource(${ds.id})">测试</button>
+          <button onclick="syncDatasource(${ds.id})">同步识别</button>
+          <button onclick="viewTables(${ds.id})">表结构</button>
+          <button class="danger" onclick="deleteDatasource(${ds.id})">删除</button>
+        </div>
+      </div>`).join("")
+    : `<p class="empty">还没有数据源，先新增一个 SQLite 演示库</p>`;
+  fillSelect("#metricDs", state.datasources, (ds) => ds.id, (ds) => `${ds.name}（${ds.type}）`, "请选择数据源");
+  fillSelect("#tableDs", state.datasources, (ds) => ds.id, (ds) => `${ds.name}（${ds.type}）`, "选择数据源");
+}
+
+async function submitDatasource(form) {
+  form = form && form.reset ? form : $("#dsForm");
+  const data = new FormData(form);
+  const payload = {
+    name: (data.get("name") || "").trim(),
+    type: data.get("type"),
+    database: (data.get("database") || "").trim(),
+    host: (data.get("host") || "").trim(),
+    port: data.get("port") ? Number(data.get("port")) : null,
+    username: (data.get("username") || "").trim(),
+    password: data.get("password") || ""
+  };
+  try {
+    await api("/api/datasources", { method: "POST", body: JSON.stringify(payload) });
+    form.reset();
+    toast("数据源已保存");
+    await loadDatasources();
+  } catch (err) { toast(err.message, false); }
+}
+
+dashboardSubmit("#dsForm", submitDatasource);
+
+async function testDatasource(id) {
+  try {
+    const result = await api(`/api/datasources/${id}/test`, { method: "POST" });
+    toast(result.ok ? "连接成功：" + (result.version || "") : "连接失败：" + result.error, result.ok);
+  } catch (err) { toast(err.message, false); }
+}
+
+async function syncDatasource(id) {
+  try {
+    const result = await api(`/api/datasources/${id}/sync`, { method: "POST" });
+    toast(`同步 ${result.sync.synced} 张表，识别 ${result.identify.identified} 张`);
+    $("#tableDs").value = String(id);
+    await loadTables(id);
+    await loadDatasources();
+  } catch (err) { toast(err.message, false); }
+}
+
+function viewTables(id) {
+  $("#tableDs").value = String(id);
+  loadTables(id).catch((err) => toast(err.message, false));
+}
+
+function onTableDsChange(value) {
+  if (!value) {
+    $("#tableList").innerHTML = `<p class="empty">选择数据源后查看已同步的表</p>`;
+    return;
+  }
+  loadTables(Number(value)).catch((err) => toast(err.message, false));
+}
+
+async function loadTables(datasourceId) {
+  state.currentDs = datasourceId;
+  $("#themeOptions").innerHTML = THEMES.map((theme) => `<option value="${theme}">`).join("");
+  const tables = await api(`/api/datasources/${datasourceId}/tables`);
+  $("#tableList").innerHTML = tables.length
+    ? `<table><thead><tr><th>表名</th><th>主题</th><th>置信度</th><th>行数</th><th>状态</th><th>操作</th></tr></thead><tbody>
+      ${tables.map((table) => `
+        <tr>
+          <td><strong>${esc(table.table_name)}</strong><div class="muted">${esc(table.table_comment || table.table_type)}</div></td>
+          <td><input id="theme-${table.id}" value="${esc(table.theme)}" list="themeOptions" style="width:110px"></td>
+          <td>${Math.round((table.confidence || 0) * 100)}%</td>
+          <td>${table.row_count === null || table.row_count === undefined ? "—" : table.row_count}</td>
+          <td>${table.confirmed ? badge("ok") : badge("draft")}</td>
+          <td><button onclick="confirmTable(${table.id})">保存主题</button></td>
+        </tr>`).join("")}
+    </tbody></table>`
+    : `<p class="empty">尚未同步表，点击「同步识别」</p>`;
+}
+
+async function identifyTables() {
+  const datasourceId = Number($("#tableDs").value);
+  if (!datasourceId) return toast("请先选择数据源", false);
+  try {
+    const result = await api(`/api/metadata/${datasourceId}/identify?force=true`, { method: "POST" });
+    toast(`已识别 ${result.identified} 张表`);
+    await loadTables(datasourceId);
+  } catch (err) { toast(err.message, false); }
+}
+
+async function confirmTable(tableId) {
+  const input = document.getElementById(`theme-${tableId}`);
+  try {
+    await api(`/api/metadata/tables/${tableId}/confirm`, {
+      method: "POST",
+      body: JSON.stringify({ theme: input.value.trim() || "其他", confirmed: true })
+    });
+    toast("主题已人工确认");
+    if (state.currentDs) await loadTables(state.currentDs);
+  } catch (err) { toast(err.message, false); }
+}
+
+async function deleteDatasource(id) {
+  if (!confirm("确认删除该数据源及其表元数据？")) return;
+  try {
+    await api(`/api/datasources/${id}`, { method: "DELETE" });
+    toast("数据源已删除");
+    await loadDatasources();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function loadMetrics() {
+  state.metrics = await api("/api/metrics");
+  $("#metricList").innerHTML = state.metrics.length
+    ? state.metrics.map((metric) => `
+      <div class="item">
+        <div class="item-main">
+          <div><strong>${esc(metric.name)}</strong><span class="pill">${esc(metric.code)}</span>${badge(metric.status)}</div>
+          <div class="muted">${esc(metric.category)} · ${esc(metric.unit || "无单位")} · v${metric.version}${metric.direction === "down_is_good" ? " · 越低越好" : ""}</div>
+        </div>
+        <div class="actions">
+          <button onclick="trialMetric(${metric.id})">试算</button>
+          <button onclick="setMetricStatus(${metric.id}, 'published')">发布</button>
+          <button onclick="setMetricStatus(${metric.id}, 'offline')">停用</button>
+        </div>
+      </div>`).join("")
+    : `<p class="empty">暂无指标，先在左侧创建</p>`;
+
+  $("#reportMetrics").innerHTML = state.metrics.length
+    ? state.metrics.map((metric) => `<label class="check"><input type="checkbox" value="${metric.id}"> ${esc(metric.name)}</label>`).join("")
+    : `<p class="empty">请先创建指标</p>`;
+  fillSelect("#alertMetric", state.metrics, (metric) => metric.id, (metric) => `${metric.name}（${metric.code}）`, "请选择指标");
+}
+
+dashboardSubmit("#metricForm", async (form) => {
+  const data = new FormData(form);
+  const payload = {
+    name: (data.get("name") || "").trim(),
+    code: (data.get("code") || "").trim(),
+    datasource_id: Number(data.get("datasource_id")),
+    category: (data.get("category") || "通用").trim(),
+    unit: (data.get("unit") || "").trim(),
+    decimals: Number(data.get("decimals") || 2),
+    direction: data.get("direction") || "none",
+    sql_template: (data.get("sql_template") || "").trim(),
+    description: (data.get("description") || "").trim()
+  };
+  await api("/api/metrics", { method: "POST", body: JSON.stringify(payload) });
+  form.reset();
+  toast("指标已保存");
+  await loadMetrics();
+});
+
+function dashboardSubmit(selector, handler) {
+  document.addEventListener("submit", (event) => {
+    if (event.target.matches(selector)) {
+      event.preventDefault();
+      Promise.resolve(handler(event.target)).catch((err) => toast(err.message, false));
+    }
+  });
+}
+
+async function trialMetric(id) {
+  const bizDate = askDate();
+  if (!bizDate) return;
+  try {
+    const result = await api(`/api/metrics/${id}/trial`, {
+      method: "POST",
+      body: JSON.stringify({ biz_date: bizDate })
+    });
+    $("#metricResult").innerHTML = renderQueryResult(result);
+    toast("试算完成");
+  } catch (err) { toast(err.message, false); }
+}
+
+async function setMetricStatus(id, status) {
+  try {
+    await api(`/api/metrics/${id}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status })
+    });
+    toast("指标状态已更新");
+    await loadMetrics();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function loadReports() {
+  state.reports = await api("/api/reports");
+  $("#reportList").innerHTML = state.reports.length
+    ? state.reports.map((report) => `
+      <div class="item">
+        <div class="item-main">
+          <div><strong>${esc(report.name)}</strong><span class="pill">${report.metric_ids.length} 个指标</span></div>
+          <div class="muted">${report.latest_snapshot ? "最近快照 #" + report.latest_snapshot.id + " · " + esc(report.latest_snapshot.biz_date) : "尚未生成快照"}</div>
+        </div>
+        <div class="actions">
+          <button onclick="generateReport(${report.id})">生成快照</button>
+          <button onclick="previewReport(${report.id})">预览</button>
+          <button onclick="exportReport(${report.id})">导出 Excel</button>
+        </div>
+      </div>`).join("")
+    : `<p class="empty">暂无报表，先在左侧创建</p>`;
+}
+
+dashboardSubmit("#reportForm", async (form) => {
+  const data = new FormData(form);
+  const metricIds = Array.from($("#reportMetrics").querySelectorAll("input:checked")).map((input) => Number(input.value));
+  if (!metricIds.length) throw new Error("请至少选择一个指标");
+  await api("/api/reports", {
+    method: "POST",
+    body: JSON.stringify({
+      name: (data.get("name") || "").trim(),
+      description: (data.get("description") || "").trim(),
+      metric_ids: metricIds
+    })
+  });
+  form.reset();
+  toast("报表已保存");
+  await loadReports();
+});
+
+function renderSnapshot(payload) {
+  const items = (payload && payload.items) || [];
+  const rows = items.map((item) => [
+    item.name,
+    item.value === null || item.value === undefined ? "—" : fmtNumber(item.value, item.decimals === undefined ? 2 : item.decimals),
+    item.unit || "",
+    item.status === "ok" ? "正常" : (item.error || item.status)
+  ]);
+  return `<div class="result-head">${esc(payload.report && payload.report.name)} · 数据日期 ${esc(payload.biz_date)} · 生成于 ${esc(payload.generated_at)}</div>`
+    + renderTable(["指标", "数值", "单位", "状态"], rows);
+}
+
+async function generateReport(id) {
+  const bizDate = askDate();
+  if (!bizDate) return;
+  try {
+    const snapshot = await api(`/api/reports/${id}/generate`, {
+      method: "POST",
+      body: JSON.stringify({ biz_date: bizDate })
+    });
+    $("#reportResult").innerHTML = renderSnapshot(snapshot.payload);
+    toast("快照已生成");
+    await loadReports();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function previewReport(id) {
+  try {
+    const snapshots = await api(`/api/reports/${id}/snapshots?limit=1`);
+    if (!snapshots.length) return toast("暂无快照，先生成一次", false);
+    const snapshot = await api(`/api/reports/snapshots/${snapshots[0].id}`);
+    $("#reportResult").innerHTML = renderSnapshot(snapshot.payload);
+  } catch (err) { toast(err.message, false); }
+}
+
+async function exportReport(id) {
+  try {
+    const snapshots = await api(`/api/reports/${id}/snapshots?limit=1`);
+    if (!snapshots.length) return toast("暂无快照可导出", false);
+    await download(`/api/reports/snapshots/${snapshots[0].id}/excel`, `report_${id}_${snapshots[0].biz_date}.xlsx`);
+    toast("已开始下载");
+  } catch (err) { toast(err.message, false); }
+}
+
+async function loadJobs() {
+  const jobs = await api("/api/jobs");
+  $("#jobList").innerHTML = jobs.length
+    ? jobs.map((job) => `
+      <div class="item">
+        <div class="item-main">
+          <div><strong>${esc(job.name)}</strong><span class="pill">${esc(job.type)}</span>${job.enabled ? badge("ok") : badge("offline")}</div>
+          <div class="muted">Cron ${esc(job.cron)} · 目标 ${job.target_id || "—"} · 最近 ${esc(job.last_status || "未执行")}</div>
+        </div>
+        <div class="actions">
+          <button onclick="runJob(${job.id})">立即执行</button>
+          <button onclick="toggleJob(${job.id}, ${!job.enabled})">${job.enabled ? "停用" : "启用"}</button>
+          <button class="danger" onclick="deleteJob(${job.id})">删除</button>
+        </div>
+      </div>`).join("")
+    : `<p class="empty">暂无定时任务</p>`;
+}
+
+dashboardSubmit("#jobForm", async (form) => {
+  const data = new FormData(form);
+  const targetValue = data.get("target_id");
+  await api("/api/jobs", {
+    method: "POST",
+    body: JSON.stringify({
+      name: (data.get("name") || "").trim(),
+      type: data.get("type"),
+      cron: (data.get("cron") || "").trim(),
+      target_id: targetValue ? Number(targetValue) : null,
+      enabled: data.get("enabled") === "on"
+    })
+  });
+  form.reset();
+  toast("任务已保存");
+  await loadJobs();
+});
+
+async function runJob(id) {
+  try {
+    const run = await api(`/api/jobs/${id}/run`, { method: "POST" });
+    $("#jobResult").innerHTML = `<div class="result-head">执行状态：${badge(run.status)}</div><p class="muted">${esc(run.message)}</p><details><summary>执行详情</summary><pre>${esc(JSON.stringify(run.detail, null, 2))}</pre></details>`;
+    toast("任务执行完成");
+    await loadJobs();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function toggleJob(id, enabled) {
+  try {
+    await api(`/api/jobs/${id}`, { method: "PUT", body: JSON.stringify({ enabled }) });
+    toast(enabled ? "任务已启用" : "任务已停用");
+    await loadJobs();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function deleteJob(id) {
+  if (!confirm("确认删除该任务？")) return;
+  try {
+    await api(`/api/jobs/${id}`, { method: "DELETE" });
+    toast("任务已删除");
+    await loadJobs();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function loadAlerts() {
+  const [rules, events] = await Promise.all([
+    api("/api/alerts/rules"),
+    api("/api/alerts/events?limit=30")
+  ]);
+  $("#ruleList").innerHTML = rules.length
+    ? rules.map((rule) => `
+      <div class="item">
+        <div class="item-main">
+          <div><span class="level ${esc(rule.level)}">${esc(rule.level)}</span><strong>${esc(rule.name)}</strong>${rule.enabled ? badge("ok") : badge("offline")}</div>
+          <div class="muted">指标 #${rule.metric_id} · ${esc(rule.operator)} ${esc(rule.threshold1)}${rule.threshold2 !== null ? " ~ " + esc(rule.threshold2) : ""} · 静默 ${rule.silence_minutes} 分钟</div>
+        </div>
+        <div class="actions">
+          <button onclick="testRule(${rule.id})">测试</button>
+          <button class="danger" onclick="deleteRule(${rule.id})">删除</button>
+        </div>
+      </div>`).join("")
+    : `<p class="empty">暂无告警规则</p>`;
+
+  $("#eventList").innerHTML = events.length
+    ? `<table><thead><tr><th>级别</th><th>规则</th><th>数值</th><th>日期</th><th>状态</th><th>操作</th></tr></thead><tbody>
+      ${events.map((event) => `
+        <tr>
+          <td><span class="level ${esc(event.level)}">${esc(event.level)}</span></td>
+          <td>${esc(event.rule_name || ("规则#" + event.rule_id))}</td>
+          <td>${esc(event.value)}</td>
+          <td>${esc(event.biz_date)}</td>
+          <td>${badge(event.status)}${event.acked_by ? `<div class="muted">${esc(event.acked_by)}</div>` : ""}</td>
+          <td class="actions">
+            ${event.status !== "closed" ? `<button onclick="ackEvent(${event.id})">确认</button><button onclick="closeEvent(${event.id})">关闭</button>` : ""}
+          </td>
+        </tr>`).join("")}
+    </tbody></table>`
+    : `<p class="empty">暂无告警事件</p>`;
+
+  await loadAlertChannels();
+}
+
+async function loadAlertChannels() {
+  if (!state.channels.length) {
+    try { state.channels = await api("/api/notifications/channels"); } catch (err) { return; }
+  }
+  $("#alertChannels").innerHTML = state.channels.length
+    ? state.channels.map((channel) => `<label class="check"><input type="checkbox" value="${channel.id}"> ${esc(channel.name)}（${esc(channel.type)}）</label>`).join("")
+    : `<span class="muted">暂无通知渠道，可先在通知渠道页创建</span>`;
+}
+
+dashboardSubmit("#alertForm", async (form) => {
+  const data = new FormData(form);
+  const channelIds = Array.from($("#alertChannels").querySelectorAll("input:checked")).map((input) => Number(input.value));
+  const threshold2 = data.get("threshold2");
+  const payload = {
+    name: (data.get("name") || "").trim(),
+    metric_id: Number(data.get("metric_id")),
+    operator: data.get("operator"),
+    threshold1: Number(data.get("threshold1")),
+    threshold2: threshold2 ? Number(threshold2) : null,
+    level: data.get("level"),
+    channels: channelIds,
+    silence_minutes: Number(data.get("silence_minutes") || 60),
+    description: (data.get("description") || "").trim(),
+    enabled: true
+  };
+  if (payload.operator === "between" && payload.threshold2 === null) throw new Error("介于条件需要填写阈值 2");
+  await api("/api/alerts/rules", { method: "POST", body: JSON.stringify(payload) });
+  form.reset();
+  toast("告警规则已保存");
+  await loadAlerts();
+});
+
+async function testRule(id) {
+  const value = prompt("输入用于测试的指标值，例如 4.5");
+  if (value === null || value === "") return;
+  try {
+    const result = await api(`/api/alerts/rules/${id}/test`, {
+      method: "POST",
+      body: JSON.stringify({ value: Number(value) })
+    });
+    toast(result.matched ? `命中阈值：${result.threshold}` : `未命中：${result.threshold}`, result.matched);
+  } catch (err) { toast(err.message, false); }
+}
+
+async function deleteRule(id) {
+  if (!confirm("删除规则会同时删除其历史事件，确认继续？")) return;
+  try {
+    await api(`/api/alerts/rules/${id}`, { method: "DELETE" });
+    toast("规则已删除");
+    await loadAlerts();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function checkAlerts() {
+  try {
+    const results = await api("/api/alerts/check", { method: "POST", body: "{}" });
+    const firing = results.filter((item) => item.status === "firing").length;
+    toast(`检查 ${results.length} 条规则，触发 ${firing} 条`);
+    await loadAlerts();
+    await loadOverview();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function ackEvent(id) {
+  try {
+    await api(`/api/alerts/events/${id}/ack`, { method: "POST", body: JSON.stringify({ actor: "web-ui" }) });
+    toast("已确认");
+    await loadAlerts();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function closeEvent(id) {
+  try {
+    await api(`/api/alerts/events/${id}/close`, { method: "POST", body: JSON.stringify({ actor: "web-ui" }) });
+    toast("已关闭");
+    await loadAlerts();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function loadChannels() {
+  const [channels, logs] = await Promise.all([
+    api("/api/notifications/channels"),
+    api("/api/notifications/logs?limit=20")
+  ]);
+  state.channels = channels;
+  $("#channelList").innerHTML = channels.length
+    ? channels.map((channel) => `
+      <div class="item">
+        <div class="item-main">
+          <div><strong>${esc(channel.name)}</strong><span class="pill">${esc(channel.type)}</span>${channel.enabled ? badge("ok") : badge("offline")}</div>
+          <div class="muted">${esc(JSON.stringify(channel.config_masked || {}))}</div>
+        </div>
+        <div class="actions">
+          <button onclick="testChannel(${channel.id})">发送测试</button>
+          <button class="danger" onclick="deleteChannel(${channel.id})">删除</button>
+        </div>
+      </div>`).join("")
+    : `<p class="empty">暂无通知渠道</p>`;
+
+  $("#channelLogs").innerHTML = logs.length
+    ? `<table><thead><tr><th>时间</th><th>渠道</th><th>主题</th><th>状态</th><th>错误</th></tr></thead><tbody>
+      ${logs.map((log) => `
+        <tr><td>${esc((log.created_at || "").replace("T", " ").slice(0, 19))}</td><td>#${log.channel_id}</td><td>${esc(log.subject)}</td><td>${badge(log.status)}</td><td>${esc(log.error)}</td></tr>`).join("")}
+    </tbody></table>`
+    : `<p class="empty">暂无发送记录</p>`;
+  await loadAlertChannels();
+}
+
+function updateChannelExample() {
+  const type = $("#channelType").value;
+  $("#channelConfig").value = JSON.stringify(CHANNEL_EXAMPLES[type], null, 2);
+}
+$("#channelType").addEventListener("change", updateChannelExample);
+
+dashboardSubmit("#channelForm", async (form) => {
+  const data = new FormData(form);
+  let config;
+  try { config = JSON.parse(data.get("config") || "{}"); } catch (err) { throw new Error("渠道配置必须是合法 JSON"); }
+  await api("/api/notifications/channels", {
+    method: "POST",
+    body: JSON.stringify({
+      name: (data.get("name") || "").trim(),
+      type: data.get("type"),
+      config,
+      enabled: data.get("enabled") === "on"
+    })
+  });
+  form.reset();
+  updateChannelExample();
+  toast("渠道已保存");
+  await loadChannels();
+});
+
+async function testChannel(id) {
+  try {
+    const result = await api(`/api/notifications/channels/${id}/test`, {
+      method: "POST",
+      body: JSON.stringify({ subject: "报表智能体测试通知", content: "这是一条测试消息。" })
+    });
+    toast(result.status === "success" ? "测试消息已发送" : `发送${result.status}：${result.error || ""}`, result.status === "success");
+    await loadChannels();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function deleteChannel(id) {
+  if (!confirm("确认删除该通知渠道？")) return;
+  try {
+    await api(`/api/notifications/channels/${id}`, { method: "DELETE" });
+    toast("渠道已删除");
+    await loadChannels();
+  } catch (err) { toast(err.message, false); }
+}
+
+$("#alertOperator").addEventListener("change", (event) => {
+  $("#threshold2Field").style.display = event.target.value === "between" ? "block" : "none";
+});
+
+function addChatMessage(role, html) {
+  const wrap = document.createElement("div");
+  wrap.className = "msg " + role;
+  wrap.innerHTML = html;
+  $("#chatLog").appendChild(wrap);
+  $("#chatLog").scrollTop = $("#chatLog").scrollHeight;
+}
+
+async function sendChat(message) {
+  if (!message) return;
+  addChatMessage("user", esc(message));
+  $("#chatInput").value = "";
+  try {
+    const result = await api("/api/agent/chat", {
+      method: "POST",
+      body: JSON.stringify({ message })
+    });
+    let html = `<div class="msg-title">智能体 · ${esc(result.intent || "")}</div><div>${esc(result.answer).replace(/\n/g, "<br>")}</div>`;
+    if (result.data && result.data.columns && result.data.columns.length) {
+      html += renderTable(result.data.columns, result.data.rows);
+    }
+    if (result.sources && result.sources.length) {
+      html += `<details><summary>数据来源与口径</summary><pre>${esc(JSON.stringify(result.sources, null, 2))}</pre></details>`;
+    }
+    addChatMessage("assistant", html);
+  } catch (err) {
+    addChatMessage("assistant", `<span class="err">${esc(err.message)}</span>`);
+  }
+}
+
+$("#chatForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  sendChat($("#chatInput").value.trim());
+});
+
+$("#apiKey").addEventListener("change", () => {
+  localStorage.setItem("reportAgentKey", $("#apiKey").value.trim());
+  toast("API Key 已更新");
+  loadAll();
+});
+
+async function loadAll() {
+  try { await loadDatasources(); } catch (err) { toast(err.message, false); }
+  try { await loadMetrics(); } catch (err) {}
+  try { await loadChannels(); } catch (err) {}
+  try { await loadReports(); } catch (err) {}
+  try { await loadJobs(); } catch (err) {}
+  try { await loadAlerts(); } catch (err) {}
+  try { await loadOverview(); } catch (err) {}
+  checkHealth();
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  $("#apiKey").value = localStorage.getItem("reportAgentKey") || "";
+  document.querySelectorAll("#tabs button").forEach((button) => {
+    button.addEventListener("click", () => switchTab(button.dataset.tab));
+  });
+  updateChannelExample();
+  loadAll();
+});
+</script>
+</body>
+</html>

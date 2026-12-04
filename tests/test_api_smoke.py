@@ -1,0 +1,220 @@
+import sqlite3
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import settings
+from app.database import Base, engine
+from app.main import app
+
+client = TestClient(app)
+
+
+def setup_module(_module):
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+
+def test_end_to_end(tmp_path):
+    source = tmp_path / "risk_source.db"
+    connection = sqlite3.connect(source)
+    connection.executescript(
+        """
+        CREATE TABLE loans (
+            id INTEGER PRIMARY KEY,
+            customer_id INTEGER,
+            balance REAL,
+            status TEXT,
+            overdue_days INTEGER,
+            disb_date TEXT
+        );
+        """
+    )
+    connection.executemany(
+        "INSERT INTO loans VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (1, 1, 100000, "NORMAL", 0, "2025-01-01"),
+            (2, 2, 50000, "BAD", 120, "2025-02-01"),
+            (3, 3, 30000, "OVERDUE", 20, "2025-03-01"),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    response = client.post(
+        "/api/datasources",
+        json={
+            "name": "测试风控库",
+            "type": "sqlite",
+            "database": str(source),
+        },
+    )
+    assert response.status_code == 200, response.text
+    datasource_id = response.json()["id"]
+
+    response = client.post(f"/api/datasources/{datasource_id}/test")
+    assert response.status_code == 200
+    assert response.json()["ok"] is True
+
+    response = client.post(f"/api/datasources/{datasource_id}/sync")
+    assert response.status_code == 200, response.text
+    assert response.json()["sync"]["synced"] == 1
+
+    response = client.get(f"/api/datasources/{datasource_id}/tables")
+    assert response.status_code == 200
+    tables = response.json()
+    assert len(tables) == 1
+    assert tables[0]["theme"] == "借据"
+    table_id = tables[0]["id"]
+
+    response = client.post(
+        f"/api/metadata/tables/{table_id}/confirm",
+        json={"theme": "借据", "confirmed": True},
+    )
+    assert response.status_code == 200
+    assert response.json()["confirmed"] is True
+
+    metric_sql = (
+        "SELECT ROUND(100.0 * SUM(CASE WHEN status = 'BAD' OR overdue_days >= 90 "
+        "THEN balance ELSE 0 END) / NULLIF(SUM(balance), 0), 4) AS npl_rate\n"
+        "FROM loans\n"
+        "WHERE disb_date <= '${biz_date}'"
+    )
+    response = client.post(
+        "/api/metrics",
+        json={
+            "datasource_id": datasource_id,
+            "name": "不良贷款率",
+            "code": "NPL_RATE",
+            "category": "资产质量",
+            "unit": "%",
+            "decimals": 2,
+            "sql_template": metric_sql,
+        },
+    )
+    assert response.status_code == 200, response.text
+    metric_id = response.json()["id"]
+
+    response = client.post(
+        f"/api/metrics/{metric_id}/trial",
+        json={"biz_date": "2030-01-01"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["value"] == pytest.approx(27.7778, abs=1e-4)
+
+    response = client.post(f"/api/metrics/{metric_id}/status", json={"status": "published"})
+    assert response.status_code == 200
+
+    response = client.post(
+        "/api/reports",
+        json={"name": "测试风控日报", "metric_ids": [metric_id]},
+    )
+    assert response.status_code == 200, response.text
+    report_id = response.json()["id"]
+
+    response = client.post(
+        f"/api/reports/{report_id}/generate", json={"biz_date": "2030-01-01"}
+    )
+    assert response.status_code == 200, response.text
+    snapshot = response.json()
+    assert snapshot["payload"]["items"][0]["value"] == pytest.approx(27.7778, abs=1e-4)
+
+    response = client.get(f"/api/reports/snapshots/{snapshot['id']}/excel")
+    assert response.status_code == 200
+    assert response.content[:2] == b"PK"
+
+    response = client.post(
+        "/api/alerts/rules",
+        json={
+            "name": "不良率超阈值",
+            "metric_id": metric_id,
+            "operator": "gt",
+            "threshold1": 10,
+            "level": "P1",
+            "channels": [],
+            "silence_minutes": 60,
+        },
+    )
+    assert response.status_code == 200, response.text
+    rule_id = response.json()["id"]
+
+    response = client.post(
+        "/api/alerts/check", json={"biz_date": "2030-01-01"}
+    )
+    assert response.status_code == 200, response.text
+    firing = [item for item in response.json() if item["status"] == "firing"]
+    assert firing and firing[0]["rule_id"] == rule_id
+
+    response = client.get("/api/alerts/events")
+    assert response.status_code == 200
+    events = response.json()
+    assert events and events[0]["rule_name"] == "不良率超阈值"
+    event_id = events[0]["id"]
+
+    response = client.post(
+        f"/api/alerts/events/{event_id}/ack", json={"actor": "pytest"}
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "acknowledged"
+
+    response = client.post(
+        "/api/jobs",
+        json={
+            "name": "测试日报任务",
+            "type": "report",
+            "cron": "0 8 * * *",
+            "target_id": report_id,
+        },
+    )
+    assert response.status_code == 200, response.text
+    job_id = response.json()["id"]
+
+    response = client.post(f"/api/jobs/{job_id}/run")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "success"
+
+    response = client.post(
+        "/api/agent/chat", json={"message": "不良贷款率是多少？"}
+    )
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["intent"] == "metric"
+    assert "不良贷款率" in answer["answer"]
+
+    response = client.post("/api/agent/chat", json={"message": "最近有哪些告警？"})
+    assert response.status_code == 200
+    assert response.json()["intent"] == "alert"
+
+    response = client.get("/api/system/stats")
+    assert response.status_code == 200
+    stats = response.json()
+    assert stats["datasources"] == 1
+    assert stats["metrics"] == 1
+    assert stats["tables"] == 1
+
+    response = client.get("/api/system/audit")
+    assert response.status_code == 200
+    assert len(response.json()) > 0
+
+    response = client.post(
+        "/api/metrics",
+        json={
+            "datasource_id": datasource_id,
+            "name": "危险指标",
+            "code": "DANGEROUS",
+            "sql_template": "DELETE FROM loans",
+        },
+    )
+    assert response.status_code == 400
+
+    settings.api_key = "smoke-test-key"
+    try:
+        assert client.get("/api/metrics").status_code == 401
+        assert (
+            client.get(
+                "/api/metrics", headers={"X-API-Key": "smoke-test-key"}
+            ).status_code
+            == 200
+        )
+    finally:
+        settings.api_key = ""

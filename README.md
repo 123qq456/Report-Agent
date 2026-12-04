@@ -1,2 +1,127 @@
 # Report-Agent
-报表智能体平台
+
+金融风控报表智能体（MVP）：把数据库里的风控数据变成可配置的指标、定时报表和分级告警，并提供一个能查数、能生成报表的问答入口。
+
+需求文档：[docs/requirements/金融风控报表智能体需求文档_V1.0.docx](docs/requirements/金融风控报表智能体需求文档_V1.0.docx)
+
+## 功能
+
+- 数据源管理：SQLite / MySQL / PostgreSQL，连接测试、密码加密存储、强制只读查询
+- 表智能识别：元数据同步（表、字段、行数、注释），按客户/账户/借据/还款/逾期等主题自动打标，支持人工确认
+- 指标配置：只读 SQL 口径、`${biz_date}` 日期占位符、指标试算、版本号、发布/停用、历史值
+- 报表：组合指标生成快照、快照预览、Excel 导出
+- 定时任务：Cron 配置、报表生成 / 告警巡检 / 元数据同步、立即执行、运行记录
+- 告警：阈值/区间规则、P0-P3 分级、静默去重、恢复自动关闭、事件确认/关闭
+- 通知：SMTP 邮件、企业微信机器人、微信公众号模板消息（个人微信无官方 API，不在范围内）
+- 智能问答：按指标名路由查数、生成报表、汇总告警；配置 OpenAI 兼容大模型后，可对已同步表做只读 NL2SQL
+- 安全审计：API Key、凭据加密、SQL 白名单校验、写操作审计日志
+
+## 快速开始
+
+环境要求：Python 3.12+。Windows / Linux / macOS 均可，无需 Node.js。
+
+```bash
+python -m venv .venv
+# Windows Git Bash
+source .venv/Scripts/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+# macOS / Linux: source .venv/bin/activate
+
+pip install -r requirements.txt
+python scripts/seed_demo.py
+uvicorn app.main:app --reload
+```
+
+打开：
+
+- 控制台：http://127.0.0.1:8000/
+- API 文档：http://127.0.0.1:8000/docs
+
+`seed_demo.py` 会生成 `data/demo_source.db` 演示风控库（客户、借据、还款、逾期表），并初始化 6 个指标、风控日报、2 条告警规则和 2 个定时任务。
+
+如果只想从零开始，跳过 seed 脚本，直接在控制台创建数据源即可。
+
+### Docker
+
+```bash
+docker build -t report-agent .
+docker run --rm -p 8000:8000 -v "${PWD}/data:/app/data" report-agent python scripts/seed_demo.py
+docker run -p 8000:8000 -v "${PWD}/data:/app/data" report-agent
+```
+
+## 目录结构
+
+```text
+app/
+  main.py              FastAPI 入口、审计中间件、静态控制台
+  config.py            环境变量配置
+  models.py            SQLAlchemy 数据模型（配置库）
+  schemas.py           Pydantic 请求模型
+  routers/             datasources / metadata / metrics / reports /
+                       jobs / alerts / notifications / agent / system
+  services/            connector、metadata、metrics、reports、
+                       scheduler、alerts、notify、agent
+  static/index.html    免构建单页控制台
+scripts/seed_demo.py   演示数据源 + 指标/报表/告警/任务初始化
+tests/                 核心 SQL 守卫、告警比较、端到端 API 测试
+docs/requirements/     PRD 原文
+docs/技术方案与MVP说明.md  技术选型、数据模型、范围与差距
+```
+
+## 配置
+
+复制 `.env.example` 为 `.env`（不提交到仓库），或直接设置环境变量。常用项：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `API_KEY` | 空 | 设置后所有 `/api` 请求需带 `X-API-Key`；生产必须设置 |
+| `CONFIG_DB_URL` | `sqlite:///./data/report_agent.db` | 配置库地址，可换 MySQL/PostgreSQL |
+| `SCHEDULER_ENABLED` | `1` | 是否启用进程内 APScheduler |
+| `SECRET_KEY_FILE` | `./data/.secret.key` | 凭据加密密钥文件，首次启动自动生成 |
+| `SQL_TIMEOUT_SECONDS` | `15` | 查询超时 |
+| `SQL_MAX_ROWS` | `500` | 单次查询最大返回行数 |
+| `LLM_BASE_URL` | 空 | OpenAI 兼容接口地址，用于问答兜底 NL2SQL |
+| `LLM_API_KEY` | 空 | 大模型 API Key |
+| `LLM_MODEL` | `deepseek-chat` | 模型名称 |
+
+通知渠道的 SMTP、企微 webhook、公众号配置不放在环境变量里，在控制台「通知渠道」中维护，写入数据库时整体加密。
+
+## 演示路径
+
+1. 概览页确认数据源、指标、告警统计
+2. 数据源页：查看「演示风控库」，点「测试」「同步识别」，查看表主题与置信度
+3. 指标页：对「不良贷款率」点「试算」，选择业务日期查看 SQL 结果
+4. 报表页：对「风控日报」生成快照、预览、导出 Excel
+5. 定时任务页：立即执行「每日风控日报」或「每日告警巡检」
+6. 告警页：查看事件，立即检查，确认/关闭事件
+7. 智能问答页：问「昨天的不良贷款率是多少？」或「生成风控日报」
+
+## 测试
+
+```bash
+.venv/Scripts/python.exe -m pytest -q
+```
+
+测试使用 `data/test_config.db`，不会污染演示配置库。
+
+## 安全与边界
+
+- 数据源密码和通知渠道配置使用 Fernet 对称加密，密钥文件默认在 `data/.secret.key`（已 gitignore）
+- 指标 SQL 只允许单条 `SELECT` / `WITH`，拦截分号多语句、注释和 DML/DDL；SQLite 连接额外启用 `PRAGMA query_only`
+- 生产环境请使用数据库只读账号，并保证 `API_KEY`、HTTPS、反向代理访问控制到位
+- MVP 为单 API Key 鉴权，未实现用户/角色/数据权限；定时任务为进程内调度，多副本部署前需改为独立调度器或分布式锁
+- 微信仅支持公众号模板消息；个人微信没有官方发送 API
+
+## 与 PRD 的差距
+
+完整的「已实现 / 待实现」清单见 [docs/技术方案与MVP说明.md](docs/技术方案与MVP说明.md)。当前优先补齐：
+
+1. RBAC、用户体系、字段脱敏与报表水印
+2. 告警规则进阶能力（同比/环比/波动/连续 N 次/组合条件）与升级通知
+3. 报表订阅、分享链接、PDF 导出、趋势图
+4. 大模型辅助表识别、NL2SQL 审批与更严格的字段级权限
+5. 独立调度/执行服务、失败重试、任务依赖
+
+## License
+
+内部示例项目，未声明开源许可证。
