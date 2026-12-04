@@ -43,12 +43,15 @@ def parse_biz_date(text: str, explicit: str | None = None) -> str:
     return default_biz_date()
 
 
-def find_metric(db, text: str) -> Metric | None:
+def find_metric(db, text: str, datasource_id: int | None = None) -> Metric | None:
     for alias, full_name in _METRIC_ALIASES.items():
         if alias in text:
             text = text + full_name
     lowered = (text or "").lower()
-    metrics = db.execute(select(Metric)).scalars().all()
+    query = select(Metric)
+    if datasource_id is not None:
+        query = query.where(Metric.datasource_id == datasource_id)
+    metrics = db.execute(query).scalars().all()
     matched = [
         metric
         for metric in metrics
@@ -73,15 +76,20 @@ def _format_value(value: float | None, decimals: int, unit: str) -> str:
     return f"{text} {unit}".strip()
 
 
-def _help_text(db) -> str:
-    metrics = db.execute(select(Metric)).scalars().all()
+def _help_text(db, datasource: DataSource | None = None) -> str:
+    query = select(Metric)
+    if datasource is not None:
+        query = query.where(Metric.datasource_id == datasource.id)
+    metrics = db.execute(query).scalars().all()
     names = "、".join(metric.name for metric in metrics[:12]) or "暂无"
+    scope = f"当前会话数据库：{datasource.name}。\n" if datasource is not None else ""
     return (
-        "我可以帮你：\n"
+        scope
+        + "我可以帮你：\n"
         "1. 查询指标，例如：昨天的不良贷款率是多少？\n"
         "2. 生成报表，例如：生成风控日报\n"
         "3. 查看告警，例如：最近有哪些告警？\n"
-        "4. 配置大模型后，可用自然语言查询任意已同步的数据表（只读 SQL）。\n\n"
+        "4. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
         f"当前指标：{names}"
     )
 
@@ -157,18 +165,23 @@ def _report_answer(db, report: Report, biz_date: str) -> dict:
     }
 
 
-def _alert_answer(db) -> dict:
-    events = (
-        db.execute(
-            select(AlertEvent).order_by(AlertEvent.created_at.desc()).limit(8)
+def _alert_answer(db, datasource_id: int | None = None) -> dict:
+    query = select(AlertEvent).order_by(AlertEvent.created_at.desc()).limit(8)
+    if datasource_id is not None:
+        query = query.where(
+            AlertEvent.rule_id.in_(
+                select(AlertRule.id).where(
+                    AlertRule.metric_id.in_(
+                        select(Metric.id).where(Metric.datasource_id == datasource_id)
+                    )
+                )
+            )
         )
-        .scalars()
-        .all()
-    )
+    events = db.execute(query).scalars().all()
     if not events:
         return {
             "intent": "alert",
-            "answer": "当前没有告警事件。你可以先在「告警规则」中配置阈值并执行一次检查。",
+            "answer": "当前数据库没有告警事件。你可以先在「告警规则」中配置阈值并执行一次检查。",
             "data": None,
             "sources": [],
         }
@@ -246,29 +259,61 @@ def _llm_sql(question: str, schema_text: str, dialect: str, biz_date: str) -> tu
     return sql, (payload.get("explanation") or "").strip()
 
 
-def _nl2sql_answer(db, message: str, biz_date: str) -> dict | None:
+def _nl2sql_answer(
+    db, message: str, biz_date: str, datasource_id: int | None = None
+) -> dict | None:
     if not settings.llm_base_url:
         return None
 
-    tables = (
-        db.execute(
-            select(TableMeta).order_by(TableMeta.confirmed.desc(), TableMeta.id)
+    if datasource_id is not None:
+        datasource = db.get(DataSource, datasource_id)
+        if datasource is None:
+            return {
+                "intent": "error",
+                "answer": "所选数据库不存在，请重新选择本次会话的数据库。",
+                "data": None,
+                "sources": [],
+            }
+        tables = (
+            db.execute(
+                select(TableMeta)
+                .where(TableMeta.datasource_id == datasource_id)
+                .order_by(TableMeta.confirmed.desc(), TableMeta.id)
+            )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
-    if not tables:
-        return {
-            "intent": "nl2sql",
-            "answer": "尚未同步任何数据库表。请先在「数据源」中同步并识别表结构，再提问。",
-            "data": None,
-            "sources": [],
-        }
-    datasource_id = tables[0].datasource_id
-    tables = [table for table in tables if table.datasource_id == datasource_id][:25]
-    datasource = db.get(DataSource, datasource_id)
-    if datasource is None:
-        return None
+        if not tables:
+            return {
+                "intent": "nl2sql",
+                "answer": (
+                    f"数据源「{datasource.name}」尚未同步表结构，"
+                    "请先在「数据源」页执行「同步识别」，再回来提问。"
+                ),
+                "data": None,
+                "sources": [],
+            }
+        tables = tables[:25]
+    else:
+        tables = (
+            db.execute(
+                select(TableMeta).order_by(TableMeta.confirmed.desc(), TableMeta.id)
+            )
+            .scalars()
+            .all()
+        )
+        if not tables:
+            return {
+                "intent": "nl2sql",
+                "answer": "尚未同步任何数据库表。请先在「数据源」中同步并识别表结构，再提问。",
+                "data": None,
+                "sources": [],
+            }
+        datasource_id = tables[0].datasource_id
+        datasource = db.get(DataSource, datasource_id)
+        if datasource is None:
+            return None
+        tables = [table for table in tables if table.datasource_id == datasource_id][:25]
 
     lines = []
     for table in tables:
@@ -315,8 +360,20 @@ def _nl2sql_answer(db, message: str, biz_date: str) -> dict | None:
     }
 
 
-def chat(db, message: str, biz_date: str | None = None) -> dict:
+def chat(
+    db, message: str, biz_date: str | None = None, datasource_id: int | None = None
+) -> dict:
     message = message.strip()
+    datasource = None
+    if datasource_id is not None:
+        datasource = db.get(DataSource, datasource_id)
+        if datasource is None:
+            return {
+                "intent": "error",
+                "answer": "所选数据库不存在，请重新选择本次会话的数据库。",
+                "data": None,
+                "sources": [],
+            }
     resolve_date = parse_biz_date(message, biz_date)
 
     reports = db.execute(select(Report)).scalars().all()
@@ -330,10 +387,13 @@ def chat(db, message: str, biz_date: str | None = None) -> dict:
             return _report_answer(db, report, resolve_date)
 
     if "告警" in message or "预警" in message:
-        return _alert_answer(db)
+        return _alert_answer(db, datasource_id)
 
     if "有哪些指标" in message or "指标列表" in message:
-        metrics = db.execute(select(Metric)).scalars().all()
+        metrics_query = select(Metric)
+        if datasource_id is not None:
+            metrics_query = metrics_query.where(Metric.datasource_id == datasource_id)
+        metrics = db.execute(metrics_query).scalars().all()
         names = "、".join(metric.name for metric in metrics) or "暂无指标"
         return {
             "intent": "help",
@@ -342,17 +402,17 @@ def chat(db, message: str, biz_date: str | None = None) -> dict:
             "sources": [],
         }
 
-    metric = find_metric(db, message)
+    metric = find_metric(db, message, datasource_id)
     if metric is not None:
         return _metric_answer(db, metric, resolve_date)
 
-    nl2sql_result = _nl2sql_answer(db, message, resolve_date)
+    nl2sql_result = _nl2sql_answer(db, message, resolve_date, datasource_id)
     if nl2sql_result is not None:
         return nl2sql_result
 
     return {
         "intent": "help",
-        "answer": _help_text(db),
+        "answer": _help_text(db, datasource),
         "data": None,
         "sources": [],
     }

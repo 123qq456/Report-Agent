@@ -174,12 +174,20 @@ def test_end_to_end(tmp_path):
     assert response.json()["status"] == "success"
 
     response = client.post(
-        "/api/agent/chat", json={"message": "不良贷款率是多少？"}
+        "/api/agent/chat",
+        json={"message": "不良贷款率是多少？", "datasource_id": datasource_id},
     )
     assert response.status_code == 200, response.text
     answer = response.json()
     assert answer["intent"] == "metric"
     assert "不良贷款率" in answer["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "不良贷款率是多少？", "datasource_id": 999999},
+    )
+    assert response.status_code == 200
+    assert response.json()["intent"] == "error"
 
     response = client.post("/api/agent/chat", json={"message": "最近有哪些告警？"})
     assert response.status_code == 200

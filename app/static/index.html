@@ -22,6 +22,7 @@
   --radius: 16px;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
@@ -348,6 +349,7 @@ details pre { margin-top: 8px; }
 }
 .copilot-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 16px;
@@ -374,7 +376,7 @@ details pre { margin-top: 8px; }
 }
 .eyebrow { font-size: 9.5px; font-weight: 700; letter-spacing: 1.8px; color: var(--teal); }
 .copilot-title h2 { margin: 2px 0 0; font-size: 16px; letter-spacing: .2px; }
-.copilot-meta { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--muted); }
+.copilot-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; font-size: 11px; color: var(--muted); }
 .copilot-meta .online-dot {
   width: 7px;
   height: 7px;
@@ -383,6 +385,23 @@ details pre { margin-top: 8px; }
   box-shadow: 0 0 0 4px rgba(52, 211, 153, .12);
 }
 .copilot-meta .sep { width: 1px; height: 12px; background: var(--line); }
+.session-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #0f766e;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.session-chip::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #10b981; }
+.new-session { padding: 5px 10px; border-radius: 8px; font-size: 11.5px; color: #405267; background: #f8fafd; }
+.new-session:hover { border-color: #b8c6db; background: #fff; }
 .chat-log {
   flex: 1;
   min-height: 0;
@@ -467,6 +486,34 @@ details pre { margin-top: 8px; }
 .composer input:focus { box-shadow: none; }
 .composer .send { flex: 0 0 auto; padding: 10px 22px; border-radius: 10px; font-weight: 600; }
 .composer-hint { display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; color: #95a3b6; font-size: 10.5px; }
+.session-gate {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(241, 245, 251, .72);
+  backdrop-filter: blur(9px);
+}
+.session-gate.hidden { display: none; }
+.session-card {
+  width: min(460px, 100%);
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 30px 70px rgba(15, 27, 45, .18);
+}
+.gate-eyebrow { font-size: 9.5px; font-weight: 700; letter-spacing: 2px; color: var(--teal); }
+.session-card h3 { margin: 9px 0 8px; font-size: 22px; }
+.session-card > p { margin: 0 0 18px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.gate-label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 11px; letter-spacing: .4px; }
+.session-card select { margin-bottom: 10px; padding: 10px 12px; border-radius: 10px; background: #f8fafd; }
+.gate-hint { min-height: 18px; margin: 0 0 8px; color: var(--amber); font-size: 11.5px; }
+.gate-actions { display: flex; align-items: center; gap: 12px; }
+.gate-actions .primary { padding: 10px 18px; }
+.gate-actions .link { margin-left: auto; }
 
 .hint { font-size: 12px; color: #8a99ad; line-height: 1.65; margin: 8px 0 0; }
 .quickstart { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
@@ -516,6 +563,9 @@ details pre { margin-top: 8px; }
   .chat-log { padding: 8px 14px 14px; }
   .chat-input { padding: 10px 12px 12px; }
   .composer-hint span:nth-child(2) { display: none; }
+  .session-gate { padding: 14px; }
+  .session-card { padding: 20px; }
+  .session-card h3 { font-size: 19px; }
 }
 </style>
 </head>
@@ -820,11 +870,27 @@ details pre { margin-top: 8px; }
           </div>
         </div>
         <div class="copilot-meta">
+          <span class="session-chip" id="sessionDb" hidden></span>
           <span class="online-dot"></span>
           <span id="agentStatus">连接中</span>
           <span class="sep"></span>
           <span>只读查询</span>
+          <button class="new-session" type="button" onclick="newChatSession()">新会话</button>
         </div>
+      </div>
+      <div class="session-gate" id="sessionGate">
+        <form class="session-card" onsubmit="beginChatSession(event)">
+          <div class="gate-eyebrow">NEW SESSION</div>
+          <h3>选择本次会话的数据库</h3>
+          <p>智能体只在该库的表结构和指标范围内回答，查询全程只读。切换数据库会开启一个全新的对话。</p>
+          <label class="gate-label" for="sessionDs">数据库</label>
+          <select id="sessionDs"><option value="">正在加载数据源...</option></select>
+          <div class="gate-hint" id="sessionHint"></div>
+          <div class="gate-actions">
+            <button class="primary" type="submit" id="sessionStart" disabled>开始会话</button>
+            <button class="link" type="button" onclick="switchTab('datasources')">管理数据源</button>
+          </div>
+        </form>
       </div>
       <div class="chat-log" id="chatLog">
         <div class="welcome">
@@ -846,8 +912,8 @@ details pre { margin-top: 8px; }
       </div>
       <form class="chat-input" id="chatForm">
         <div class="composer">
-          <input id="chatInput" placeholder="试试：昨天的不良贷款率是多少？" autocomplete="off">
-          <button class="primary send" type="submit">发送</button>
+          <input id="chatInput" placeholder="试试：昨天的不良贷款率是多少？" autocomplete="off" disabled>
+          <button class="primary send" id="chatSend" type="submit" disabled>发送</button>
         </div>
         <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 报表 / 告警 / 大模型 NL2SQL</span></div>
       </form>
@@ -858,7 +924,7 @@ details pre { margin-top: 8px; }
 <div class="toast" id="toast"></div>
 
 <script>
-const state = { datasources: [], metrics: [], reports: [], channels: [], currentDs: null };
+const state = { datasources: [], metrics: [], reports: [], channels: [], currentDs: null, chatDatasourceId: null };
 const THEMES = ["客户", "账户", "借据", "还款", "逾期", "交易", "额度", "担保", "催收", "反欺诈", "其他"];
 
 const CHANNEL_EXAMPLES = {
@@ -1091,6 +1157,7 @@ async function loadDatasources() {
     : `<p class="empty">还没有数据源，先新增一个 SQLite 演示库</p>`;
   fillSelect("#metricDs", state.datasources, (ds) => ds.id, (ds) => `${ds.name}（${ds.type}）`, "请选择数据源");
   fillSelect("#tableDs", state.datasources, (ds) => ds.id, (ds) => `${ds.name}（${ds.type}）`, "选择数据源");
+  refreshSessionOptions();
 }
 
 async function submitDatasource(form) {
@@ -1606,6 +1673,86 @@ $("#alertOperator").addEventListener("change", (event) => {
   $("#threshold2Field").style.display = event.target.value === "between" ? "block" : "none";
 });
 
+function clearChatMessages() {
+  document.querySelectorAll("#chatLog .msg").forEach((node) => node.remove());
+  $("#chatLog").scrollTop = 0;
+}
+
+function refreshSessionOptions() {
+  const select = $("#sessionDs");
+  if (!select) return;
+  const previous = select.value;
+  select.innerHTML = state.datasources.length
+    ? `<option value="">请选择数据库</option>`
+      + state.datasources.map((ds) => `<option value="${esc(ds.id)}">${esc(ds.name)}（${esc(ds.type)}）</option>`).join("")
+    : `<option value="">暂无可用数据源</option>`;
+  if (previous && state.datasources.some((ds) => String(ds.id) === previous)) {
+    select.value = previous;
+  } else if (state.datasources.length === 1) {
+    select.value = String(state.datasources[0].id);
+  }
+  const start = $("#sessionStart");
+  if (start) start.disabled = !state.datasources.length;
+  const hint = $("#sessionHint");
+  if (hint) hint.textContent = state.datasources.length ? "" : "还没有数据源，请先到「数据源」页接入并同步。";
+  if (state.chatDatasourceId && !state.datasources.some((ds) => ds.id === state.chatDatasourceId)) {
+    state.chatDatasourceId = null;
+    const chip = $("#sessionDb");
+    if (chip) {
+      chip.hidden = true;
+      chip.textContent = "";
+    }
+    const gate = $("#sessionGate");
+    if (gate) gate.classList.remove("hidden");
+    $("#chatInput").disabled = true;
+    $("#chatSend").disabled = true;
+    clearChatMessages();
+    toast("当前会话的数据库已不存在，请重新选择", false);
+  }
+}
+
+function newChatSession() {
+  state.chatDatasourceId = null;
+  const chip = $("#sessionDb");
+  if (chip) {
+    chip.hidden = true;
+    chip.textContent = "";
+  }
+  const gate = $("#sessionGate");
+  if (gate) gate.classList.remove("hidden");
+  $("#chatInput").disabled = true;
+  $("#chatSend").disabled = true;
+  clearChatMessages();
+  refreshSessionOptions();
+  const select = $("#sessionDs");
+  if (select) {
+    select.value = state.datasources.length === 1 ? String(state.datasources[0].id) : "";
+    select.focus();
+  }
+}
+
+function beginChatSession(event) {
+  event.preventDefault();
+  const select = $("#sessionDs");
+  const ds = state.datasources.find((item) => String(item.id) === (select ? select.value : ""));
+  if (!ds) {
+    toast("请先选择数据库，再开始会话", false);
+    return;
+  }
+  state.chatDatasourceId = ds.id;
+  const chip = $("#sessionDb");
+  if (chip) {
+    chip.hidden = false;
+    chip.textContent = ds.name;
+  }
+  $("#sessionGate").classList.add("hidden");
+  $("#chatInput").disabled = false;
+  $("#chatSend").disabled = false;
+  clearChatMessages();
+  $("#chatInput").focus();
+  toast(`已进入「${ds.name}」会话`);
+}
+
 function addChatMessage(role, html) {
   const wrap = document.createElement("div");
   wrap.className = "msg " + role;
@@ -1616,12 +1763,20 @@ function addChatMessage(role, html) {
 
 async function sendChat(message) {
   if (!message) return;
+  if (!state.chatDatasourceId) {
+    newChatSession();
+    toast("请先选择数据库，再开始提问", false);
+    return;
+  }
   addChatMessage("user", esc(message));
   $("#chatInput").value = "";
   try {
     const result = await api("/api/agent/chat", {
       method: "POST",
-      body: JSON.stringify({ message })
+      body: JSON.stringify({
+        message,
+        datasource_id: state.chatDatasourceId
+      })
     });
     let html = `<div class="msg-title">智能体 · ${esc(result.intent || "")}</div><div>${esc(result.answer).replace(/\n/g, "<br>")}</div>`;
     if (result.data && result.data.columns && result.data.columns.length) {

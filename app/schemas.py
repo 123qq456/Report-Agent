@@ -160,3 +160,4 @@ class ChannelTestIn(BaseModel):
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     biz_date: str | None = None
+    datasource_id: int | None = None

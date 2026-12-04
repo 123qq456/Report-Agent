@@ -10,4 +10,4 @@ router = APIRouter(prefix="/agent", tags=["智能问答"])
 
 @router.post("/chat")
 def chat_endpoint(payload: ChatIn, db: Session = Depends(get_db)):
-    return chat(db, payload.message, payload.biz_date)
+    return chat(db, payload.message, payload.biz_date, payload.datasource_id)
