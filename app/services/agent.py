@@ -7,12 +7,20 @@ import httpx
 from sqlalchemy import select
 
 from app.config import settings
-from app.models import AlertEvent, AlertRule, DataSource, Metric, Report, TableMeta
-from app.services.alerts import evaluate_rules
+from app.models import (
+    AlertEvent,
+    AlertRule,
+    DataSource,
+    Metric,
+    NotificationChannel,
+    Report,
+    TableMeta,
+)
+from app.services.alerts import evaluate_rules, threshold_desc
 from app.services.connectors import execute_readonly
 from app.services.metrics import compute_metric
 from app.services.reports import generate_snapshot
-from app.utils import default_biz_date, json_loads, valid_date
+from app.utils import default_biz_date, json_dumps, json_loads, valid_date
 
 _METRIC_ALIASES = {
     "不良率": "不良贷款率",
@@ -257,6 +265,140 @@ def _alert_check_answer(
     }
 
 
+_OP_WORDS = {
+    "ge": ("不低于", "不少于", "达到"),
+    "le": ("不高于", "不超过"),
+    "lt": ("低于", "小于", "以下"),
+    "gt": ("超过", "高于", "大于", "以上"),
+}
+_CHANNEL_WORDS = (("邮件", "email"), ("企业微信", "wecom"), ("企微", "wecom"), ("微信", "wechat"))
+_CONFIG_HINTS = (
+    "配置", "设置", "新增", "创建", "添加", "加个", "加一个", "帮我设", "建个", "弄个",
+    "时告警", "就告警", "则告警",
+)
+_QUESTION_HINTS = ("吗", "么", "怎么", "如何", "为什么", "哪些", "多少", "是否", "有没有")
+
+
+def _create_rule_answer(db, message: str, datasource_id: int | None) -> dict | None:
+    if not any(word in message for word in ("告警", "预警")):
+        return None
+    if any(word in message for word in _QUESTION_HINTS) or message.rstrip().endswith(("？", "?")):
+        return None
+    config_hint = any(word in message for word in _CONFIG_HINTS) or bool(
+        re.search(r"(当|如果|一旦).*(告警|预警)", message)
+    )
+    if not config_hint:
+        return None
+    metric = find_metric(db, message, datasource_id)
+    if metric is None:
+        return None
+
+    if "介于" in message or "之间" in message:
+        operator = "between"
+    else:
+        operator = next(
+            (
+                op
+                for op, words in _OP_WORDS.items()
+                if any(word in message for word in words)
+            ),
+            None,
+        )
+    if operator is None:
+        return None
+
+    cleaned = re.sub(r"[Pp][0-3]", " ", message)
+    numbers = [float(value) for value in re.findall(r"\d+(?:\.\d+)?", cleaned)]
+    if not numbers:
+        return None
+    threshold1 = numbers[0]
+    threshold2 = numbers[1] if operator == "between" and len(numbers) > 1 else None
+    if operator == "between" and threshold2 is None:
+        return None
+    level_match = re.search(r"[Pp]([0-3])", message)
+    level = f"P{level_match.group(1)}" if level_match else "P2"
+
+    existing = db.execute(
+        select(AlertRule).where(
+            AlertRule.metric_id == metric.id,
+            AlertRule.operator == operator,
+            AlertRule.threshold1 == threshold1,
+        )
+    ).scalars().first()
+    if existing is not None:
+        return {
+            "intent": "alert_rule",
+            "answer": (
+                f"已存在相同条件的告警规则「{existing.name}」(#{existing.id})，级别 {existing.level}，"
+                "未重复创建。你可以说「执行告警巡检」立即检查。"
+            ),
+            "data": None,
+            "sources": [{"type": "alert_rule", "rule_id": existing.id, "reused": True}],
+        }
+
+    wanted_types = []
+    for word, channel_type in _CHANNEL_WORDS:
+        if word == "微信" and ("企业微信" in message or "企微" in message):
+            continue
+        if word in message and channel_type not in wanted_types:
+            wanted_types.append(channel_type)
+    channels = []
+    if wanted_types:
+        channels = list(
+            db.execute(
+                select(NotificationChannel).where(
+                    NotificationChannel.enabled.is_(True),
+                    NotificationChannel.type.in_(wanted_types),
+                )
+            ).scalars().all()
+        )
+
+    unit = metric.unit or ""
+    op_text = {
+        "gt": "超过", "ge": "不低于", "lt": "低于", "le": "不高于", "between": "介于",
+    }[operator]
+    if operator == "between":
+        condition = f"介于 {threshold1:g} 和 {threshold2:g}{unit}"
+    else:
+        condition = f"{op_text} {threshold1:g}{unit}"
+    name = f"{metric.name}{condition}告警"
+    rule = AlertRule(
+        name=name,
+        metric_id=metric.id,
+        operator=operator,
+        threshold1=threshold1,
+        threshold2=threshold2,
+        level=level,
+        channels_json=json_dumps([channel.id for channel in channels]),
+        silence_minutes=60,
+        enabled=True,
+        description=f"由智能问答创建：当{metric.name}{condition}时告警。",
+    )
+    db.add(rule)
+    db.commit()
+    db.refresh(rule)
+
+    channel_text = (
+        "、".join(channel.name for channel in channels)
+        if channels
+        else "未配置通知渠道，仅生成站内告警事件"
+    )
+    return {
+        "intent": "alert_rule",
+        "answer": (
+            f"已创建告警规则「{rule.name}」(#{rule.id})，级别 {rule.level}，静默 60 分钟，已启用。\n"
+            f"指标：{metric.name}；触发条件：{threshold_desc(rule, unit)}；通知：{channel_text}。\n"
+            "你可以说「执行告警巡检」立即验证。"
+        ),
+        "data": {
+            "columns": ["规则", "指标", "条件", "级别", "状态"],
+            "rows": [[rule.name, metric.name, threshold_desc(rule, unit), rule.level, "已启用"]],
+            "truncated": False,
+        },
+        "sources": [{"type": "alert_rule", "rule_id": rule.id, "created": True}],
+    }
+
+
 def _format_value(value: float | None, decimals: int, unit: str) -> str:
     if value is None:
         return "无数据"
@@ -277,7 +419,7 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         "1. 查询指标，例如：昨天的不良贷款率是多少？\n"
         "2. 多轮追问，例如：那昨天呢？换成上月\n"
         "3. 生成报表，例如：生成风控日报\n"
-        "4. 查看告警：最近有哪些告警？/ 执行告警巡检\n"
+        "4. 告警：最近有哪些告警？/ 执行告警巡检 / 配置规则，例如：不良率超过 10% 就告警\n"
         "5. 查看数据表：有哪些表？/ 查看借据表前 10 行（只读）\n"
         "6. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
         f"当前指标：{names}"
@@ -587,6 +729,9 @@ def chat(
     if wants_alert_check:
         return _alert_check_answer(db, resolve_date, datasource_id)
     if asks_alert:
+        rule_result = _create_rule_answer(db, message, datasource_id)
+        if rule_result is not None:
+            return rule_result
         return _alert_answer(db, datasource_id)
 
     if "有哪些指标" in message or "指标列表" in message:

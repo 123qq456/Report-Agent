@@ -40,8 +40,8 @@ def compare(operator: str, value: float, threshold1: float, threshold2: float | 
 def threshold_desc(rule: AlertRule, unit: str = "") -> str:
     suffix = f" {unit}" if unit else ""
     if rule.operator == "between":
-        return f"介于 {rule.threshold1}{suffix} 与 {rule.threshold2}{suffix}"
-    return f"{_OPERATOR_TEXT.get(rule.operator, rule.operator)} {rule.threshold1}{suffix}"
+        return f"介于 {rule.threshold1:g}{suffix} 与 {rule.threshold2:g}{suffix}"
+    return f"{_OPERATOR_TEXT.get(rule.operator, rule.operator)} {rule.threshold1:g}{suffix}"
 
 
 def _open_events(db, rule_id: int) -> list[AlertEvent]:

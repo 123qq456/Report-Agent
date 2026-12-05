@@ -123,6 +123,38 @@ def test_end_to_end(tmp_path):
     assert response.status_code == 200
 
     response = client.post(
+        "/api/agent/chat",
+        json={"message": "当不良贷款率超过 50% 时告警", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    rule_answer = response.json()
+    assert rule_answer["intent"] == "alert_rule"
+    assert "不良贷款率" in rule_answer["answer"]
+
+    rules = client.get("/api/alerts/rules").json()
+    chat_rule = next(
+        rule
+        for rule in rules
+        if rule["operator"] == "gt" and rule["threshold1"] == 50
+    )
+    assert chat_rule["level"] == "P2"
+    assert chat_rule["enabled"] is True
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "当不良贷款率超过 50% 时告警", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200
+    assert "已存在" in response.json()["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "不良率超过 10% 会告警吗？", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200
+    assert response.json()["intent"] == "alert"
+
+    response = client.post(
         "/api/reports",
         json={"name": "测试风控日报", "metric_ids": [metric_id]},
     )
