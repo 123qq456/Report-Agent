@@ -842,6 +842,19 @@ def _trend_days(message: str) -> int:
     return max(2, min(days, 30))
 
 
+_BREAKDOWN_PATTERNS = (
+    r"按[^，。！？]{1,12}(统计|汇总|分组|排序|排名|降序|升序)",
+    r"(每个|各个|各|每)[^，。！？]{1,12}"
+    r"(多少|数量|金额|笔数|排名|排序|最高|最低|最多|最少|合计|总额)",
+    r"(排名|降序|升序|从高到低|从低到高|从多到少|从少到多)",
+)
+
+
+def _wants_breakdown(message: str) -> bool:
+    """分组/排序类分析问题应交给 NL2SQL，避免被单指标口径拦截。"""
+    return any(re.search(pattern, message) for pattern in _BREAKDOWN_PATTERNS)
+
+
 def _trend_answer(db, metric: Metric, biz_date: str, days: int) -> dict:
     end = date.fromisoformat(biz_date)
     daily = []
@@ -1232,6 +1245,7 @@ def _llm_sql(question: str, schema_text: str, dialect: str, biz_date: str) -> tu
             ],
         },
         timeout=settings.llm_timeout,
+        trust_env=False,
     )
     response.raise_for_status()
     content = response.json()["choices"][0]["message"]["content"] or ""
@@ -1431,6 +1445,11 @@ def chat(
         if trend_metric is not None:
             return _trend_answer(db, trend_metric, resolve_date, _trend_days(message))
 
+    if settings.llm_base_url and _wants_breakdown(message):
+        breakdown = _nl2sql_answer(db, message, resolve_date, datasource_id)
+        if breakdown is not None:
+            return breakdown
+
     metric = find_metric(db, message, datasource_id)
     if metric is not None:
         return _metric_answer(db, metric, resolve_date)
@@ -1443,13 +1462,13 @@ def chat(
         if followup is not None:
             return _metric_answer(db, followup, resolve_date)
 
-    nl2sql_result = _nl2sql_answer(db, message, resolve_date, datasource_id)
-    if nl2sql_result is not None:
-        return nl2sql_result
-
     preview = _table_preview_answer(db, message, datasource, datasource_id)
     if preview is not None:
         return preview
+
+    nl2sql_result = _nl2sql_answer(db, message, resolve_date, datasource_id)
+    if nl2sql_result is not None:
+        return nl2sql_result
 
     return {
         "intent": "help",

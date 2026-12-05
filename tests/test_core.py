@@ -62,3 +62,20 @@ def test_render_sql_rejects_bad_date():
 )
 def test_alert_compare(operator, value, threshold1, threshold2, expected):
     assert compare(operator, value, threshold1, threshold2) is expected
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("统计每个城市有多少客户，按人数降序", True),
+        ("各产品还款金额排名", True),
+        ("按产品统计逾期金额", True),
+        ("不良贷款率是多少？", False),
+        ("每天早上 7 点生成测试风控日报", False),
+        ("看借据表前 5 行", False),
+    ],
+)
+def test_breakdown_routing_predicate(message, expected):
+    from app.services.agent import _wants_breakdown
+
+    assert _wants_breakdown(message) is expected

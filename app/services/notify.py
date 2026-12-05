@@ -51,7 +51,7 @@ def _send_wecom(config: dict, subject: str, content: str) -> None:
         "msgtype": "markdown",
         "markdown": {"content": f"**{subject}**\n\n{content}"},
     }
-    response = httpx.post(webhook, json=payload, timeout=10)
+    response = httpx.post(webhook, json=payload, timeout=10, trust_env=False)
     response.raise_for_status()
     data = response.json()
     if data.get("errcode") not in (0, None):
@@ -74,6 +74,7 @@ def _send_wechat(config: dict, subject: str, content: str) -> None:
             "secret": app_secret,
         },
         timeout=10,
+        trust_env=False,
     )
     token_data = token_resp.json()
     access_token = token_data.get("access_token")
@@ -96,6 +97,7 @@ def _send_wechat(config: dict, subject: str, content: str) -> None:
         params={"access_token": access_token},
         json=payload,
         timeout=10,
+        trust_env=False,
     )
     result = response.json()
     if result.get("errcode") not in (0, None):
