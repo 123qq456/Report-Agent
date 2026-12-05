@@ -341,6 +341,25 @@ def test_end_to_end(tmp_path):
 
     response = client.post(
         "/api/agent/chat",
+        json={"message": "确认最新告警", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    ack_answer = response.json()
+    assert ack_answer["intent"] == "alert_action"
+    assert "确认" in ack_answer["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "关闭最新告警", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    close_answer = response.json()
+    assert close_answer["intent"] == "alert_action"
+    assert "已关闭" in close_answer["answer"]
+    assert client.get("/api/alerts/events").json()[0]["status"] == "closed"
+
+    response = client.post(
+        "/api/agent/chat",
         json={"message": "不良贷款率是多少？", "datasource_id": 999999},
     )
     assert response.status_code == 200

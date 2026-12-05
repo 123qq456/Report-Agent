@@ -22,7 +22,7 @@ from app.services.connectors import execute_readonly
 from app.services.metrics import compute_metric
 from app.services.reports import generate_snapshot
 from app.services.scheduler import reload_jobs
-from app.utils import default_biz_date, json_dumps, json_loads, valid_date
+from app.utils import default_biz_date, json_dumps, json_loads, now, valid_date
 
 _METRIC_ALIASES = {
     "不良率": "不良贷款率",
@@ -293,6 +293,134 @@ def _alert_check_answer(
         },
         "sources": [{"type": "alert_check", "count": len(results)}],
     }
+
+
+_EVENT_STATUS_TEXT = {
+    "firing": "触发中",
+    "acknowledged": "已确认",
+    "closed": "已关闭",
+}
+
+
+def _alert_action_answer(
+    db, message: str, datasource_id: int | None
+) -> dict | None:
+    if not any(word in message for word in ("告警", "预警")):
+        return None
+    if any(
+        word in message
+        for word in ("吗", "么", "怎么", "如何", "为什么", "哪些", "多少", "是否", "有没有")
+    ) or message.rstrip().endswith(("？", "?")):
+        return None
+    if any(word in message for word in ("关闭", "关掉", "解决", "结案")):
+        action = "close"
+    elif any(word in message for word in ("确认", "认领", "响应")):
+        action = "ack"
+    else:
+        return None
+
+    query = select(AlertEvent).where(
+        AlertEvent.status.in_(["firing", "acknowledged"])
+    )
+    if datasource_id is not None:
+        query = query.where(
+            AlertEvent.rule_id.in_(
+                select(AlertRule.id).where(
+                    AlertRule.metric_id.in_(
+                        select(Metric.id).where(Metric.datasource_id == datasource_id)
+                    )
+                )
+            )
+        )
+    events = (
+        db.execute(query.order_by(AlertEvent.created_at.desc())).scalars().all()
+    )
+    if not events:
+        return {
+            "intent": "alert_action",
+            "answer": "当前没有待处理的告警事件（触发中或已确认）。可以先执行一次「告警巡检」。",
+            "data": None,
+            "sources": [],
+        }
+
+    rules = {
+        rule.id: rule
+        for rule in db.execute(select(AlertRule)).scalars().all()
+        if datasource_id is None or _rule_in_datasource(db, rule, datasource_id)
+    }
+    named = next((rule for rule in rules.values() if rule.name in message), None)
+    level_match = re.search(r"[Pp]([0-3])", message)
+    level = f"P{level_match.group(1)}" if level_match else None
+
+    candidates = events
+    if named is not None:
+        candidates = [event for event in candidates if event.rule_id == named.id]
+    if level:
+        candidates = [event for event in candidates if event.level == level]
+    if not candidates:
+        if named is not None:
+            answer = f"规则「{named.name}」当前没有未关闭的告警事件。"
+        elif level:
+            answer = f"当前没有 {level} 级别的待处理告警事件。"
+        else:
+            answer = "当前没有符合条件的待处理告警事件。"
+        return {
+            "intent": "alert_action",
+            "answer": answer,
+            "data": None,
+            "sources": [],
+        }
+
+    event = candidates[0]
+    rule_name = rules.get(event.rule_id).name if event.rule_id in rules else f"规则#{event.rule_id}"
+    if action == "ack":
+        if event.status == "acknowledged":
+            answer = f"最新告警 #{event.id}「{rule_name}」已经是确认状态，无需重复确认。"
+        else:
+            event.status = "acknowledged"
+            event.acked_at = now()
+            event.acked_by = "agent"
+            db.commit()
+            answer = (
+                f"已确认告警 #{event.id}「{rule_name}」"
+                f"（{event.level}，当前值 {event.value}，数据日期 {event.biz_date}），处理人 agent。"
+            )
+    else:
+        event.status = "closed"
+        if not event.acked_by:
+            event.acked_by = "agent"
+            event.acked_at = now()
+        db.commit()
+        answer = (
+            f"已关闭告警 #{event.id}「{rule_name}」"
+            f"（{event.level}，当前值 {event.value}）。"
+            "若指标仍然满足条件，下次巡检会重新触发。"
+        )
+    return {
+        "intent": "alert_action",
+        "answer": answer,
+        "data": {
+            "columns": ["事件", "规则", "级别", "数值", "状态"],
+            "rows": [
+                [
+                    event.id,
+                    rule_name,
+                    event.level,
+                    event.value,
+                    _EVENT_STATUS_TEXT.get(event.status, event.status),
+                ]
+            ],
+            "truncated": False,
+        },
+        "sources": [
+            {"type": "alert_event", "event_id": event.id, "action": action}
+        ],
+    }
+
+
+def _rule_in_datasource(db, rule: AlertRule, datasource_id: int) -> bool:
+    metric = db.get(Metric, rule.metric_id)
+    return metric is not None and metric.datasource_id == datasource_id
 
 
 _WEEKDAY_CRON = {
@@ -655,7 +783,7 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         "1. 查询指标，例如：昨天的不良贷款率是多少？\n"
         "2. 多轮追问，例如：那昨天呢？换成上月\n"
         "3. 生成报表，例如：生成风控日报\n"
-        "4. 告警：最近有哪些告警？/ 执行告警巡检 / 配置规则，例如：不良率超过 10% 就告警\n"
+        "4. 告警：最近有哪些告警？/ 执行告警巡检 / 确认或关闭最新告警 / 配置规则\n"
         "5. 查看数据表：有哪些表？/ 查看借据表前 10 行（只读）\n"
         "6. 趋势与对比：不良率最近 7 天趋势 / 对比不良率和逾期率\n"
         "7. 配置定时任务：每天 8 点生成风控日报 / 每小时执行告警巡检\n"
@@ -1099,6 +1227,9 @@ def chat(
         rule_result = _create_rule_answer(db, message, datasource_id)
         if rule_result is not None:
             return rule_result
+        action_result = _alert_action_answer(db, message, datasource_id)
+        if action_result is not None:
+            return action_result
         return _alert_answer(db, datasource_id)
 
     if "有哪些指标" in message or "指标列表" in message:

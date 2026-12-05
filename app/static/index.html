@@ -900,7 +900,7 @@ details pre { margin-top: 8px; }
           <div class="capability-grid">
             <div class="capability"><span class="cap-icon">查</span><div><b>指标与趋势</b><span>按口径取数，看区间走势、对比多项指标，支持追问。</span></div></div>
             <div class="capability"><span class="cap-icon">报</span><div><b>日报快照</b><span>一句话生成报表，自动汇总全部指标。</span></div></div>
-            <div class="capability"><span class="cap-icon">警</span><div><b>告警巡检与规则</b><span>执行规则检查，一句话配置阈值告警。</span></div></div>
+            <div class="capability"><span class="cap-icon">警</span><div><b>告警巡检与处置</b><span>执行检查、确认或关闭事件，一句话配置阈值告警。</span></div></div>
           </div>
           <div class="chips">
             <button onclick="sendChat('昨天的不良贷款率是多少？')">昨天的不良率</button>
@@ -910,6 +910,7 @@ details pre { margin-top: 8px; }
             <button onclick="sendChat('每天早上 8 点生成风控日报')">每天8点生成日报</button>
             <button onclick="sendChat('最近有哪些告警？')">最近有哪些告警</button>
             <button onclick="sendChat('执行告警巡检')">执行告警巡检</button>
+            <button onclick="sendChat('确认最新告警')">确认最新告警</button>
             <button onclick="sendChat('不良率超过 10% 就告警')">不良率超10%就告警</button>
             <button onclick="sendChat('有哪些表？')">有哪些表</button>
             <button onclick="sendChat('查看借据表前 5 行')">看借据表前5行</button>
@@ -941,6 +942,7 @@ const INTENT_LABELS = {
   alert: "告警汇总",
   alert_check: "告警巡检",
   alert_rule: "告警规则",
+  alert_action: "告警处理",
   table: "数据预览",
   meta: "表结构",
   nl2sql: "智能查询",
