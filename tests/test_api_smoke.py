@@ -144,6 +144,54 @@ def test_end_to_end(tmp_path):
     trend = response.json()
     assert trend["intent"] == "trend"
     assert len(trend["data"]["rows"]) == 7
+    assert len(trend["data"]["chart"]["points"]) == 7
+
+    from datetime import date, timedelta
+
+    from app.database import SessionLocal
+    from app.models import MetricValue
+
+    today = date.today()
+    last_month_end = today.replace(day=1) - timedelta(days=1)
+    prev_month_end = last_month_end.replace(day=1) - timedelta(days=1)
+    with SessionLocal() as db:
+        db.add(
+            MetricValue(
+                metric_id=metric_id,
+                biz_date=prev_month_end.isoformat(),
+                value=2.5,
+                raw_json="{}",
+            )
+        )
+        db.add(
+            MetricValue(
+                metric_id=metric_id,
+                biz_date=last_month_end.isoformat(),
+                value=2.6,
+                raw_json="{}",
+            )
+        )
+        db.commit()
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "不良贷款率环比曲线", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    curve = response.json()
+    assert curve["intent"] == "period_curve"
+    assert "环比" in curve["answer"]
+    assert len(curve["data"]["chart"]["points"]) >= 2
+    assert len(curve["data"]["rows"]) >= 3
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "M1逾期率环比曲线", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    shortage = response.json()
+    assert shortage["intent"] == "period_curve"
+    assert "历史快照不足" in shortage["answer"]
 
     response = client.post(
         "/api/agent/chat",

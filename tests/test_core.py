@@ -140,3 +140,56 @@ def test_intent_catalog():
     for item in INTENT_CATALOG:
         assert item["label"] and item["kind"] in ("查询", "操作", "系统", "其他")
         assert item["examples"]
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("不良贷款率环比曲线", True),
+        ("M1逾期率环比走势", True),
+        ("不良率环比趋势", True),
+        ("不良贷款率环比", False),
+        ("不良贷款率最近 7 天趋势", False),
+    ],
+)
+def test_wants_period_curve(message, expected):
+    from app.services.agent import _wants_period_curve
+
+    assert _wants_period_curve(message) is expected
+
+
+@pytest.mark.parametrize(
+    ("message", "months"),
+    [
+        ("不良贷款率环比曲线", 7),
+        ("最近 12 个月不良率环比曲线", 12),
+        ("不良率环比曲线 半年", 7),
+        ("不良率环比曲线 一年", 13),
+    ],
+)
+def test_curve_months(message, months):
+    from app.services.agent import _curve_months
+
+    assert _curve_months(message) == months
+
+
+def test_first_of_month():
+    from datetime import date
+
+    from app.services.agent import _first_of_month
+
+    assert _first_of_month(date(2026, 12, 4), 6) == date(2026, 6, 1)
+    assert _first_of_month(date(2026, 1, 15), 6) == date(2025, 7, 1)
+
+
+def test_backfill_months_before():
+    from datetime import date
+
+    from app.services.history import _months_before
+
+    endpoints = _months_before(date(2026, 12, 4), 6)
+    assert endpoints[0].isoformat() == "2026-06-30"
+    assert endpoints[-1].isoformat() == "2026-11-30"
+    spring = _months_before(date(2026, 1, 15), 6)
+    assert spring[0].isoformat() == "2025-07-31"
+    assert spring[-1].isoformat() == "2025-12-31"

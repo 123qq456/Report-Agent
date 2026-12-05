@@ -33,6 +33,7 @@ from app.utils import default_biz_date, json_dumps, json_loads, now, valid_date
 _METRIC_ALIASES = {
     "不良率": "不良贷款率",
     "不良占比": "不良贷款率",
+    "不良贷款": "不良贷款率",
     "逾期率": "M1逾期率",
     "不良余额": "不良贷款余额",
     "客户数": "在贷客户数",
@@ -65,6 +66,10 @@ def find_metrics(
 ) -> list[Metric]:
     expanded = text or ""
     for alias, full_name in _METRIC_ALIASES.items():
+        if alias == "不良贷款" and (
+            "不良贷款率" in expanded or "不良贷款余额" in expanded
+        ):
+            continue
         if alias in expanded:
             expanded = expanded + full_name
     lowered = expanded.lower()
@@ -788,7 +793,7 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         + "我可以帮你：\n"
         "1. 查询指标：昨天的不良贷款率是多少？\n"
         "2. 多轮追问：那昨天呢？/ 换成上月\n"
-        "3. 趋势与对比：不良率最近 7 天趋势 / 不良率环比 / 对比不良率和逾期率\n"
+        "3. 趋势与对比：不良率最近 7 天趋势 / 不良率环比 / 不良贷款率环比曲线 / 对比不良率和逾期率\n"
         "4. 指标与口径：有哪些指标？/ 不良贷款率的定义是什么？\n"
         "5. 报表：生成风控日报 / 把逾期率加到风控日报 / 有哪些报表 / 最近的生成记录\n"
         "6. 告警：最近有哪些告警？/ 未处置告警统计 / 执行告警巡检 / 确认最新告警\n"
@@ -796,7 +801,9 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         "8. 定时任务：每天 8 点生成风控日报 / 有哪些定时任务 / 停用测试日报任务 / 最近执行记录\n"
         "9. 数据与系统：有哪些表？/ 借据表有哪些字段？/ 看借据表前 10 行\n"
         "10. 运行信息：有哪些数据源？/ 有哪些通知渠道？/ 系统运行状态 / 最近操作记录\n"
-        "11. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
+        "11. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n"
+        "12. 月度环比曲线依赖指标历史快照；历史不足时可执行 "
+        "python scripts/seed_history.py --datasource <数据源名称> 回补。\n\n"
         f"当前指标：{names}"
     )
 
@@ -900,6 +907,202 @@ def _metric_value_on(db, metric: Metric, biz_date: str) -> tuple[float | None, s
         return row.value, "历史快照", ""
     result = compute_metric(db, metric, biz_date, persist=False)
     return result["value"], "实时计算", result["sql"]
+
+
+_CURVE_MARKERS = ("曲线", "走势", "折线", "趋势图")
+
+
+def _wants_period_curve(message: str) -> bool:
+    if "环比趋势" in message:
+        return True
+    return "环比" in message and any(
+        word in message for word in _CURVE_MARKERS
+    )
+
+
+def _curve_months(message: str, default: int = 7) -> int:
+    matched = re.search(r"(\d{1,2})\s*个?月", message)
+    if matched:
+        return max(2, min(24, int(matched.group(1))))
+    if "半年" in message:
+        return 7
+    if "一年" in message:
+        return 13
+    return default
+
+
+def _first_of_month(anchor: date, back: int) -> date:
+    year, month = anchor.year, anchor.month
+    month -= back
+    while month <= 0:
+        month += 12
+        year -= 1
+    return date(year, month, 1)
+
+
+def _monthly_points(
+    db, metric: Metric, anchor_date: str, months_back: int = 7
+) -> list[tuple[str, float]]:
+    anchor = date.fromisoformat(anchor_date)
+    start = _first_of_month(anchor, months_back - 1).isoformat()
+    rows = (
+        db.execute(
+            select(MetricValue)
+            .where(
+                MetricValue.metric_id == metric.id,
+                MetricValue.biz_date >= start,
+                MetricValue.biz_date <= anchor_date,
+            )
+            .order_by(MetricValue.biz_date)
+        )
+        .scalars()
+        .all()
+    )
+    by_month: dict[str, tuple[str, float]] = {}
+    for row in rows:
+        if row.value is None:
+            continue
+        key = row.biz_date[:7]
+        existing = by_month.get(key)
+        if existing is None or row.biz_date >= existing[0]:
+            by_month[key] = (row.biz_date, row.value)
+    latest_value, _, _ = _metric_value_on(db, metric, anchor_date)
+    if latest_value is not None:
+        key = anchor_date[:7]
+        existing = by_month.get(key)
+        if existing is None or anchor_date >= existing[0]:
+            by_month[key] = (anchor_date, latest_value)
+    ordered = sorted(by_month.items())[-months_back:]
+    return [(key, value) for key, (_biz_date, value) in ordered]
+
+
+def _period_curve_answer(
+    db, metric: Metric, anchor_date: str, months_back: int = 7
+) -> dict:
+    points = _monthly_points(db, metric, anchor_date, months_back)
+    unit = metric.unit or ""
+    suffix = f" {unit}" if unit else ""
+    decimals = metric.decimals
+    is_rate = unit == "%"
+    fmt = lambda value: f"{value:,.{decimals}f}{suffix}"  # noqa: E731
+
+    if len(points) < 2:
+        return {
+            "intent": "period_curve",
+            "answer": (
+                f"{metric.name}按月历史快照不足（当前 {len(points)} 个数据点），"
+                "至少需要 2 个月才能计算环比曲线。可先执行 "
+                f"python scripts/seed_history.py --datasource <数据源名称> 回补，"
+                "或分别在每月查询一次指标后重试。"
+            ),
+            "data": None,
+            "sources": [
+                {
+                    "type": "metric_month_curve",
+                    "metric_id": metric.id,
+                    "name": metric.name,
+                    "points": [
+                        {"month": month, "value": value}
+                        for month, value in points
+                    ],
+                }
+            ],
+        }
+
+    rows = []
+    chart_points = []
+    pct_values = []
+    for index, (month, value) in enumerate(points):
+        if index == 0:
+            rows.append([month, fmt(value), "—", "—"])
+            continue
+        previous = points[index - 1][1]
+        diff = value - previous
+        pct = diff / abs(previous) * 100 if previous else None
+        diff_text = (
+            f"{diff:+,.{decimals}f}"
+            if is_rate
+            else f"{diff:+,.{decimals}f}{suffix}"
+        )
+        rows.append(
+            [
+                month,
+                fmt(value),
+                diff_text,
+                f"{pct:+.2f}%" if pct is not None else "—",
+            ]
+        )
+        if pct is not None:
+            pct_values.append(pct)
+            chart_points.append(
+                {"label": month, "value": round(pct, 4)}
+            )
+
+    latest_month, latest_value = points[-1]
+    prev_month, prev_value = points[-2]
+    diff = latest_value - prev_value
+    pct = diff / abs(prev_value) * 100 if prev_value else None
+    if diff == 0:
+        change_text = "环比持平"
+    else:
+        diff_text = (
+            f"{abs(diff):,.{decimals}f} 个百分点"
+            if is_rate
+            else f"{abs(diff):,.{decimals}f}{suffix}"
+        )
+        change_text = f"环比{'上升' if diff > 0 else '下降'} {diff_text}"
+        if pct is not None:
+            change_text += f"（{pct:+.2f}%）"
+    answer = (
+        f"{metric.name}最近 {len(points)} 个月：{latest_month} "
+        f"{fmt(latest_value)}，{change_text}。"
+    )
+    if metric.direction != "none" and diff != 0:
+        improving = (
+            metric.direction == "up_is_good" and diff > 0
+        ) or (metric.direction == "down_is_good" and diff < 0)
+        answer += "风险方向：向好。" if improving else "风险方向：转弱，请关注。"
+    if pct_values:
+        answer += (
+            f"\n近 {len(pct_values)} 个环比点幅度在 "
+            f"{min(pct_values):+.2f}% ~ {max(pct_values):+.2f}% 之间。"
+        )
+
+    data = {
+        "columns": [
+            "月份",
+            f"{metric.name}{suffix}",
+            "环比变化（百分点）" if is_rate else "环比变化",
+            "环比幅度",
+        ],
+        "rows": rows,
+        "truncated": False,
+    }
+    if len(chart_points) >= 2:
+        data["chart"] = {
+            "type": "line",
+            "title": f"{metric.name} · 月度环比幅度",
+            "unit": "%",
+            "zero": True,
+            "points": chart_points,
+        }
+    return {
+        "intent": "period_curve",
+        "answer": answer,
+        "data": data,
+        "sources": [
+            {
+                "type": "metric_month_curve",
+                "metric_id": metric.id,
+                "name": metric.name,
+                "months": len(points),
+                "points": [
+                    {"month": month, "value": value}
+                    for month, value in points
+                ],
+            }
+        ],
+    }
 
 
 def _period_compare_answer(db, metric: Metric, biz_date: str, message: str) -> dict:
@@ -1072,6 +1275,21 @@ def _trend_answer(db, metric: Metric, biz_date: str, days: int) -> dict:
             "columns": ["日期", f"{metric.name}{suffix}"],
             "rows": rows,
             "truncated": False,
+            **(
+                {
+                    "chart": {
+                        "type": "line",
+                        "title": f"{metric.name} · 近 {days} 天",
+                        "unit": unit,
+                        "points": [
+                            {"label": day, "value": value}
+                            for day, value in valid
+                        ],
+                    }
+                }
+                if len(valid) >= 2
+                else {}
+            ),
         },
         "sources": [
             {
@@ -1543,6 +1761,7 @@ INTENT_CATALOG = [
     {"name": "metric_explain", "label": "指标口径", "kind": "查询", "examples": ["不良贷款率的定义是什么？"]},
     {"name": "trend", "label": "趋势分析", "kind": "查询", "examples": ["不良率最近 7 天趋势"]},
     {"name": "period_compare", "label": "环比/同比", "kind": "查询", "examples": ["不良贷款率环比", "M1逾期率同比"]},
+    {"name": "period_curve", "label": "环比曲线", "kind": "查询", "examples": ["不良贷款率环比曲线", "M1逾期率环比走势"]},
     {"name": "compare", "label": "多指标对比", "kind": "查询", "examples": ["对比不良贷款率和M1逾期率"]},
     {"name": "report", "label": "生成报表", "kind": "操作", "examples": ["生成风控日报"]},
     {"name": "report_list", "label": "报表列表", "kind": "查询", "examples": ["有哪些报表？"]},
@@ -2449,6 +2668,18 @@ def chat(
     chitchat_result = _chitchat_answer(message)
     if chitchat_result is not None:
         return chitchat_result
+
+    if _wants_period_curve(message):
+        curve_metric = find_metric(db, message, datasource_id)
+        if curve_metric is None and _is_followup(message):
+            curve_metric = _followup_metric(db, history, datasource_id)
+        if curve_metric is not None:
+            return _period_curve_answer(
+                db,
+                curve_metric,
+                _period_compare_anchor(message, biz_date),
+                _curve_months(message),
+            )
 
     if any(word in message for word in ("对比", "比较", "相比")):
         compare_metrics = find_metrics(db, message, datasource_id)

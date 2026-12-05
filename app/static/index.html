@@ -469,6 +469,13 @@ details pre { margin-top: 8px; }
 .msg.assistant { background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 5px; box-shadow: 0 4px 14px rgba(15, 27, 45, .04); }
 .msg-title { font-size: 10.5px; color: var(--muted); margin-bottom: 5px; letter-spacing: .6px; text-transform: uppercase; }
 .msg .table-wrap { margin-top: 10px; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+.chart-card { margin-top: 10px; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 6px; }
+.chart-title { font-size: 11.5px; color: #5b6b80; font-weight: 600; margin-bottom: 2px; }
+.chart-card svg { display: block; width: 100%; height: auto; }
+.chart-axis { fill: #93a2b5; font-size: 10px; }
+.chart-value { fill: #33465e; font-size: 10px; font-weight: 600; }
+.chart-dot { fill: #2563eb; stroke: #fff; stroke-width: 1.5; }
+.chart-dot.latest { fill: #0d9488; }
 .msg .err { color: var(--red); }
 .chat-input { padding: 14px 20px 16px; border-top: 1px solid var(--line); background: rgba(255, 255, 255, .94); }
 .composer {
@@ -896,7 +903,7 @@ details pre { margin-top: 8px; }
         <div class="welcome">
           <div class="welcome-eyebrow">ASK IN PLAIN LANGUAGE</div>
           <h1>问一句，<span class="grad">风控数据</span>就有了</h1>
-          <p>查指标、看趋势、做环比、出日报、排定时任务、看告警、翻数据表，还能查指标口径、报表快照、告警规则与系统运行情况。所有查询只读执行，结果附口径与来源；支持多轮追问，配置大模型后还可自然语言查数。</p>
+          <p>查指标、看趋势与环比曲线、出日报、排定时任务、看告警、翻数据表，还能查指标口径、报表快照、告警规则与系统运行情况。所有查询只读执行，结果附口径与来源；支持多轮追问，配置大模型后还可自然语言查数。</p>
           <div class="capability-grid">
             <div class="capability"><span class="cap-icon">查</span><div><b>指标与趋势</b><span>按口径取数，看区间走势、环比/同比、多指标对比，支持追问。</span></div></div>
             <div class="capability"><span class="cap-icon">报</span><div><b>报表与快照</b><span>一句话生成报表，查看指标构成与历史生成记录。</span></div></div>
@@ -906,6 +913,7 @@ details pre { margin-top: 8px; }
             <button onclick="sendChat('昨天的不良贷款率是多少？')">昨天的不良率</button>
             <button onclick="sendChat('不良贷款率最近 7 天趋势')">不良率近7天趋势</button>
             <button onclick="sendChat('不良贷款率环比')">不良率环比</button>
+            <button onclick="sendChat('不良贷款率环比曲线')">不良率环比曲线</button>
             <button onclick="sendChat('对比不良贷款率和逾期率')">对比不良率与逾期率</button>
             <button onclick="sendChat('不良贷款率的定义是什么？')">不良率口径</button>
             <button onclick="sendChat('生成风控日报')">生成风控日报</button>
@@ -928,7 +936,7 @@ details pre { margin-top: 8px; }
           <input id="chatInput" placeholder="试试：昨天的不良贷款率是多少？" autocomplete="off" disabled>
           <button class="primary send" id="chatSend" type="submit" disabled>发送</button>
         </div>
-        <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 趋势 / 环比 / 口径 / 报表 / 告警 / 任务 / 数据 / 系统</span></div>
+        <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 趋势 / 环比 / 曲线 / 口径 / 报表 / 告警 / 任务 / 数据 / 系统</span></div>
       </form>
     </div>
   </section>
@@ -944,6 +952,7 @@ const INTENT_LABELS = {
   metric_explain: "指标口径",
   trend: "趋势分析",
   period_compare: "环比对比",
+  period_curve: "环比曲线",
   compare: "指标对比",
   report: "报表生成",
   report_list: "报表列表",
@@ -1094,6 +1103,85 @@ function renderTable(columns, rows) {
     `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`
   ).join("");
   return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${columns.length}" class="empty">无数据</td></tr>`}</tbody></table></div>`;
+}
+
+let chartSeq = 0;
+function chartAxisDigits(value) {
+  const abs = Math.abs(value);
+  return abs >= 100 ? 0 : abs >= 10 ? 1 : 2;
+}
+
+function renderChart(chart) {
+  if (!chart || !Array.isArray(chart.points) || chart.points.length < 2) return "";
+  const pts = chart.points
+    .map((point) => ({ label: String(point.label || ""), value: Number(point.value) }))
+    .filter((point) => !Number.isNaN(point.value));
+  if (pts.length < 2) return "";
+  const W = 640;
+  const H = 230;
+  const pad = { top: 26, right: 22, bottom: 32, left: 58 };
+  const values = pts.map((point) => point.value);
+  let min = Math.min(...values);
+  let max = Math.max(...values);
+  if (chart.zero) {
+    min = Math.min(min, 0);
+    max = Math.max(max, 0);
+  }
+  if (max === min) {
+    const bump = Math.abs(max) * 0.1 || 1;
+    min -= bump;
+    max += bump;
+  }
+  const padY = (max - min) * 0.18;
+  min -= padY;
+  max += padY;
+  const innerW = W - pad.left - pad.right;
+  const innerH = H - pad.top - pad.bottom;
+  const x = (index) => pad.left + (index * innerW) / (pts.length - 1);
+  const y = (value) => pad.top + ((max - value) / (max - min)) * innerH;
+  const line = pts
+    .map((point, index) => `${index ? "L" : "M"}${x(index).toFixed(1)},${y(point.value).toFixed(1)}`)
+    .join(" ");
+  const area = `${line} L${x(pts.length - 1).toFixed(1)},${(H - pad.bottom).toFixed(1)} L${x(0).toFixed(1)},${(H - pad.bottom).toFixed(1)} Z`;
+  const gradientId = `chartGrad${++chartSeq}`;
+  let yLabels = "";
+  for (let step = 0; step <= 2; step += 1) {
+    const tickValue = max - ((max - min) * step) / 2;
+    const tickY = pad.top + (innerH * step) / 2;
+    yLabels += `<text x="${pad.left - 8}" y="${tickY + 3}" text-anchor="end" class="chart-axis">${esc(fmtNumber(tickValue, chartAxisDigits(tickValue)))}</text>`;
+  }
+  const zeroLine = chart.zero && min < 0 && max > 0
+    ? `<line x1="${pad.left}" y1="${y(0)}" x2="${W - pad.right}" y2="${y(0)}" stroke="#d6deea" stroke-dasharray="4 4"/>`
+    : "";
+  const labelStep = Math.ceil(pts.length / 7);
+  let xLabels = "";
+  pts.forEach((point, index) => {
+    if (index % labelStep === 0 || index === pts.length - 1) {
+      xLabels += `<text x="${x(index)}" y="${H - 10}" text-anchor="middle" class="chart-axis">${esc(point.label)}</text>`;
+    }
+  });
+  let dots = "";
+  let valueLabels = "";
+  const showValues = pts.length <= 8;
+  pts.forEach((point, index) => {
+    const latest = index === pts.length - 1;
+    dots += `<circle cx="${x(index)}" cy="${y(point.value)}" r="${latest ? 5 : 3.5}" class="chart-dot${latest ? " latest" : ""}"/>`;
+    if (showValues) {
+      const text = `${fmtNumber(point.value, chartAxisDigits(point.value))}${chart.unit === "%" ? "%" : ""}`;
+      valueLabels += `<text x="${x(index)}" y="${y(point.value) - 9}" text-anchor="middle" class="chart-value">${esc(text)}</text>`;
+    }
+  });
+  const title = chart.title ? `<div class="chart-title">${esc(chart.title)}</div>` : "";
+  return `<div class="chart-card">${title}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(chart.title || "趋势图")}">
+    <defs><linearGradient id="${gradientId}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2563eb" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#2563eb" stop-opacity="0.02"/>
+    </linearGradient></defs>
+    ${yLabels}${zeroLine}
+    <path d="${area}" fill="url(#${gradientId})"/>
+    <path d="${line}" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+    ${dots}${valueLabels}${xLabels}
+  </svg></div>`;
 }
 
 function renderQueryResult(result) {
@@ -1831,6 +1919,9 @@ async function sendChat(message) {
     });
     const intentLabel = INTENT_LABELS[result.intent] || result.intent || "";
     let html = `<div class="msg-title">智能体 · ${esc(intentLabel)}</div><div>${esc(result.answer).replace(/\n/g, "<br>")}</div>`;
+    if (result.data && result.data.chart) {
+      html += renderChart(result.data.chart);
+    }
     if (result.data && result.data.columns && result.data.columns.length) {
       html += renderTable(result.data.columns, result.data.rows);
     }
