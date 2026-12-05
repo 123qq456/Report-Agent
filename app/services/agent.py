@@ -5,20 +5,24 @@ import re
 from datetime import date, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.config import settings
 from app.models import (
     AlertEvent,
     AlertRule,
+    AuditLog,
     DataSource,
     Job,
+    JobRun,
     Metric,
     MetricValue,
     NotificationChannel,
     Report,
+    ReportSnapshot,
     TableMeta,
 )
+from app.serializers import channel_out
 from app.services.alerts import evaluate_rules, threshold_desc
 from app.services.connectors import execute_readonly
 from app.services.metrics import compute_metric
@@ -782,14 +786,17 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
     return (
         scope
         + "我可以帮你：\n"
-        "1. 查询指标，例如：昨天的不良贷款率是多少？\n"
-        "2. 多轮追问，例如：那昨天呢？换成上月\n"
-        "3. 报表：生成风控日报 / 把逾期率加到风控日报 / 查看包含哪些指标\n"
-        "4. 告警：最近有哪些告警？/ 执行告警巡检 / 确认或关闭最新告警 / 配置规则\n"
-        "5. 查看数据表：有哪些表？/ 查看借据表前 10 行（只读）\n"
-        "6. 趋势、环比与对比：不良率最近 7 天趋势 / 不良率环比 / 对比不良率和逾期率\n"
-        "7. 配置定时任务：每天 8 点生成风控日报 / 每小时执行告警巡检\n"
-        "8. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
+        "1. 查询指标：昨天的不良贷款率是多少？\n"
+        "2. 多轮追问：那昨天呢？/ 换成上月\n"
+        "3. 趋势与对比：不良率最近 7 天趋势 / 不良率环比 / 对比不良率和逾期率\n"
+        "4. 指标与口径：有哪些指标？/ 不良贷款率的定义是什么？\n"
+        "5. 报表：生成风控日报 / 把逾期率加到风控日报 / 有哪些报表 / 最近的生成记录\n"
+        "6. 告警：最近有哪些告警？/ 未处置告警统计 / 执行告警巡检 / 确认最新告警\n"
+        "7. 告警规则：有哪些告警规则？/ 不良率超过 10% 就告警 / 停用不良率超阈值规则\n"
+        "8. 定时任务：每天 8 点生成风控日报 / 有哪些定时任务 / 停用测试日报任务 / 最近执行记录\n"
+        "9. 数据与系统：有哪些表？/ 借据表有哪些字段？/ 看借据表前 10 行\n"
+        "10. 运行信息：有哪些数据源？/ 有哪些通知渠道？/ 系统运行状态 / 最近操作记录\n"
+        "11. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
         f"当前指标：{names}"
     )
 
@@ -1517,6 +1524,808 @@ def _nl2sql_answer(
     }
 
 
+_STATUS_TEXT = {"firing": "触发中", "acknowledged": "已确认", "closed": "已关闭"}
+_JOB_TYPE_TEXT = {
+    "report": "生成报表",
+    "alert_check": "告警巡检",
+    "metadata_sync": "同步表结构",
+}
+_CHANNEL_TYPE_TEXT = {"email": "邮件", "wecom": "企业微信", "wechat": "公众号"}
+_DIRECTION_TEXT = {
+    "down_is_good": "越低越好",
+    "up_is_good": "越高越好",
+    "none": "中性",
+}
+
+INTENT_CATALOG = [
+    {"name": "metric", "label": "指标查询", "kind": "查询", "examples": ["昨天的不良贷款率是多少？", "那昨天呢？"]},
+    {"name": "metric_list", "label": "指标列表", "kind": "查询", "examples": ["有哪些指标？"]},
+    {"name": "metric_explain", "label": "指标口径", "kind": "查询", "examples": ["不良贷款率的定义是什么？"]},
+    {"name": "trend", "label": "趋势分析", "kind": "查询", "examples": ["不良率最近 7 天趋势"]},
+    {"name": "period_compare", "label": "环比/同比", "kind": "查询", "examples": ["不良贷款率环比", "M1逾期率同比"]},
+    {"name": "compare", "label": "多指标对比", "kind": "查询", "examples": ["对比不良贷款率和M1逾期率"]},
+    {"name": "report", "label": "生成报表", "kind": "操作", "examples": ["生成风控日报"]},
+    {"name": "report_list", "label": "报表列表", "kind": "查询", "examples": ["有哪些报表？"]},
+    {"name": "report_view", "label": "报表指标", "kind": "查询", "examples": ["风控日报包含哪些指标？"]},
+    {"name": "report_edit", "label": "调整报表", "kind": "操作", "examples": ["把逾期率加到风控日报"]},
+    {"name": "report_history", "label": "报表快照", "kind": "查询", "examples": ["风控日报最近生成记录"]},
+    {"name": "alert", "label": "告警事件", "kind": "查询", "examples": ["最近有哪些告警？"]},
+    {"name": "alert_stats", "label": "告警统计", "kind": "查询", "examples": ["还有几条未处置告警？"]},
+    {"name": "alert_check", "label": "告警巡检", "kind": "操作", "examples": ["执行告警巡检"]},
+    {"name": "alert_rule", "label": "新建告警规则", "kind": "操作", "examples": ["不良率超过 10% 就告警"]},
+    {"name": "alert_rule_list", "label": "告警规则列表", "kind": "查询", "examples": ["有哪些告警规则？"]},
+    {"name": "alert_rule_manage", "label": "启停告警规则", "kind": "操作", "examples": ["停用不良率超阈值规则"]},
+    {"name": "alert_action", "label": "告警处置", "kind": "操作", "examples": ["确认最新告警"]},
+    {"name": "job", "label": "新建定时任务", "kind": "操作", "examples": ["每天 8 点生成风控日报"]},
+    {"name": "job_list", "label": "任务列表", "kind": "查询", "examples": ["有哪些定时任务？"]},
+    {"name": "job_runs", "label": "任务执行记录", "kind": "查询", "examples": ["最近任务执行情况"]},
+    {"name": "job_manage", "label": "启停定时任务", "kind": "操作", "examples": ["停用测试日报任务"]},
+    {"name": "table", "label": "数据预览", "kind": "查询", "examples": ["看借据表前 5 行"]},
+    {"name": "table_schema", "label": "表结构", "kind": "查询", "examples": ["借据表有哪些字段？"]},
+    {"name": "meta", "label": "数据表列表", "kind": "查询", "examples": ["有哪些表？"]},
+    {"name": "datasource", "label": "数据源列表", "kind": "查询", "examples": ["有哪些数据源？"]},
+    {"name": "channel", "label": "通知渠道", "kind": "查询", "examples": ["有哪些通知渠道？"]},
+    {"name": "system", "label": "系统概况", "kind": "查询", "examples": ["系统运行状态"]},
+    {"name": "audit", "label": "操作日志", "kind": "查询", "examples": ["最近操作记录"]},
+    {"name": "nl2sql", "label": "智能查询", "kind": "查询", "examples": ["各城市客户数排名"]},
+    {"name": "chitchat", "label": "问候", "kind": "其他", "examples": ["你好"]},
+    {"name": "help", "label": "使用帮助", "kind": "其他", "examples": ["你能做什么？"]},
+]
+
+
+def _table_reply(
+    intent: str,
+    answer: str,
+    columns: list[str],
+    rows: list[list],
+    sources: list[dict] | None = None,
+    truncated: bool = False,
+) -> dict:
+    return {
+        "intent": intent,
+        "answer": answer,
+        "data": {"columns": columns, "rows": rows, "truncated": truncated},
+        "sources": sources or [],
+    }
+
+
+def _looks_like_question(text: str) -> bool:
+    stripped = text.strip()
+    if stripped.endswith(("？", "?")):
+        return True
+    return any(
+        word in stripped
+        for word in ("吗", "怎么", "如何", "为什么", "哪些", "多少", "是否", "有没有")
+    )
+
+
+def _metric_list_answer(db, datasource_id: int | None = None) -> dict:
+    query = select(Metric).order_by(Metric.id)
+    if datasource_id is not None:
+        query = query.where(Metric.datasource_id == datasource_id)
+    metrics = db.execute(query).scalars().all()
+    if not metrics:
+        return _table_reply(
+            "metric_list", "当前数据库还没有指标，请先在「指标配置」中创建。", ["指标"], []
+        )
+    rows = [
+        [
+            metric.name,
+            metric.code,
+            metric.category,
+            metric.unit or "—",
+            _DIRECTION_TEXT.get(metric.direction, metric.direction),
+        ]
+        for metric in metrics
+    ]
+    names = "、".join(metric.name for metric in metrics)
+    return _table_reply(
+        "metric_list",
+        f"当前共 {len(metrics)} 个指标：{names}。",
+        ["指标", "编码", "分类", "单位", "方向"],
+        rows,
+        [{"type": "metric", "count": len(metrics)}],
+    )
+
+
+def _metric_explain_answer(metric: Metric) -> dict:
+    direction = _DIRECTION_TEXT.get(metric.direction, metric.direction)
+    description = metric.description or "暂无口径说明"
+    answer = (
+        f"「{metric.name}」口径：{description}\n"
+        f"编码 {metric.code}｜分类 {metric.category}｜单位 {metric.unit or '—'}｜"
+        f"精度 {metric.decimals} 位｜方向 {direction}。\n"
+        f"SQL 模板：{metric.sql_template.strip()}"
+    )
+    rows = [
+        ["口径说明", description],
+        ["编码", metric.code],
+        ["分类", metric.category],
+        ["单位", metric.unit or "—"],
+        ["取值方向", direction],
+    ]
+    return _table_reply(
+        "metric_explain",
+        answer,
+        ["项目", "内容"],
+        rows,
+        [{"type": "metric", "metric_id": metric.id}],
+    )
+
+
+def _report_list_answer(db, message: str) -> dict | None:
+    if not any(
+        word in message for word in ("有哪些报表", "报表列表", "报表清单", "几个报表")
+    ):
+        return None
+    reports = db.execute(select(Report).order_by(Report.id)).scalars().all()
+    if not reports:
+        return _table_reply("report_list", "当前还没有报表。", ["报表"], [])
+    rows = []
+    for report in reports:
+        metric_count = len(json_loads(report.metric_ids_json, []))
+        latest = (
+            db.execute(
+                select(ReportSnapshot)
+                .where(ReportSnapshot.report_id == report.id)
+                .order_by(ReportSnapshot.created_at.desc())
+                .limit(1)
+            )
+            .scalar_one_or_none()
+        )
+        rows.append(
+            [report.name, metric_count, latest.biz_date if latest else "未生成"]
+        )
+    return _table_reply(
+        "report_list",
+        f"当前共 {len(reports)} 个报表。",
+        ["报表", "指标数", "最新快照"],
+        rows,
+        [{"type": "report", "count": len(reports)}],
+    )
+
+
+def _report_history_answer(db, message: str) -> dict | None:
+    if not any(
+        word in message
+        for word in ("快照", "历史报表", "报表历史", "生成记录", "最近生成")
+    ):
+        return None
+    reports = db.execute(select(Report)).scalars().all()
+    report = next((item for item in reports if item.name in message), None)
+    if report is None and len(reports) == 1:
+        report = reports[0]
+    if report is None:
+        return _table_reply(
+            "report_history",
+            "请指定报表名称，例如：风控日报最近生成记录。",
+            ["报表"],
+            [[item.name] for item in reports],
+        )
+    snapshots = (
+        db.execute(
+            select(ReportSnapshot)
+            .where(ReportSnapshot.report_id == report.id)
+            .order_by(ReportSnapshot.created_at.desc())
+            .limit(10)
+        )
+        .scalars()
+        .all()
+    )
+    if not snapshots:
+        return _table_reply(
+            "report_history", f"报表「{report.name}」还没有生成过快照。", ["报表"], []
+        )
+    rows = []
+    for snapshot in snapshots:
+        payload = json_loads(snapshot.payload_json, {})
+        metric_count = len(payload.get("metrics") or [])
+        rows.append(
+            [
+                snapshot.id,
+                snapshot.biz_date,
+                snapshot.trigger,
+                snapshot.created_at.strftime("%Y-%m-%d %H:%M"),
+                metric_count,
+            ]
+        )
+    return _table_reply(
+        "report_history",
+        f"报表「{report.name}」最近 {len(snapshots)} 次快照：",
+        ["快照ID", "数据日期", "触发方式", "生成时间", "指标数"],
+        rows,
+        [{"type": "report_snapshot", "report_id": report.id}],
+    )
+
+
+def _alert_rule_list_answer(
+    db, message: str, datasource_id: int | None
+) -> dict | None:
+    if "规则" not in message and "阈值" not in message:
+        return None
+    if not any(
+        word in message
+        for word in ("有哪些", "列表", "清单", "查看", "显示", "看看", "几个")
+    ):
+        return None
+    rules = db.execute(select(AlertRule).order_by(AlertRule.id)).scalars().all()
+    metric_ids = {rule.metric_id for rule in rules}
+    metrics = {
+        metric.id: metric
+        for metric in db.execute(
+            select(Metric).where(Metric.id.in_(metric_ids))
+        )
+        .scalars()
+        .all()
+    }
+    if datasource_id is not None:
+        rules = [
+            rule
+            for rule in rules
+            if metrics.get(rule.metric_id)
+            and metrics[rule.metric_id].datasource_id == datasource_id
+        ]
+    channel_ids = {
+        channel_id
+        for rule in rules
+        for channel_id in json_loads(rule.channels_json, [])
+    }
+    channels = {
+        channel.id: channel.name
+        for channel in db.execute(
+            select(NotificationChannel).where(NotificationChannel.id.in_(channel_ids))
+        )
+        .scalars()
+        .all()
+    }
+    if not rules:
+        return _table_reply("alert_rule_list", "当前还没有告警规则。", ["规则"], [])
+    rows = []
+    for rule in rules:
+        metric = metrics.get(rule.metric_id)
+        unit = metric.unit if metric else ""
+        channel_names = [
+            channels.get(channel_id, f"渠道#{channel_id}")
+            for channel_id in json_loads(rule.channels_json, [])
+        ]
+        rows.append(
+            [
+                rule.name,
+                metric.name if metric else "—",
+                threshold_desc(rule, unit),
+                rule.level,
+                "启用" if rule.enabled else "停用",
+                "、".join(channel_names) or "未绑定",
+            ]
+        )
+    return _table_reply(
+        "alert_rule_list",
+        f"当前共 {len(rules)} 条告警规则。",
+        ["规则", "指标", "条件", "级别", "状态", "通知渠道"],
+        rows,
+        [{"type": "alert_rules", "count": len(rules)}],
+    )
+
+
+def _alert_rule_manage_answer(
+    db, message: str, datasource_id: int | None
+) -> dict | None:
+    if "规则" not in message:
+        return None
+    action = ""
+    if any(word in message for word in ("删除", "删掉")):
+        action = "delete"
+    elif any(word in message for word in ("停用", "暂停", "关闭")):
+        action = "disable"
+    elif any(word in message for word in ("启用", "恢复", "开启")):
+        action = "enable"
+    if not action:
+        return None
+
+    rules = db.execute(select(AlertRule).order_by(AlertRule.id)).scalars().all()
+    if _looks_like_question(message):
+        hint = _alert_rule_list_answer(db, "查看告警规则列表", datasource_id)
+        if hint is not None:
+            hint["intent"] = "alert_rule_manage"
+            hint["answer"] = (
+                "告警规则支持停用、启用、删除，请用陈述句并指明规则名，"
+                "例如：停用不良率超阈值规则。\n" + hint["answer"]
+            )
+        return hint
+    matched = [rule for rule in rules if rule.name in message]
+    if not matched:
+        metric = find_metric(db, message, datasource_id)
+        if metric is not None:
+            matched = [rule for rule in rules if rule.metric_id == metric.id]
+    if len(matched) != 1:
+        hint = _alert_rule_list_answer(db, "查看告警规则列表", datasource_id)
+        if hint is not None:
+            hint["intent"] = "alert_rule_manage"
+            hint["answer"] = (
+                "请指明要操作的规则名称，例如：停用不良率超阈值规则。\n"
+                + hint["answer"]
+            )
+        return hint
+
+    rule = matched[0]
+    rule_name = rule.name
+    if action == "delete":
+        db.execute(AlertEvent.__table__.delete().where(AlertEvent.rule_id == rule.id))
+        db.delete(rule)
+        db.commit()
+        text = f"已删除告警规则「{rule_name}」，关联事件一并清理。"
+    else:
+        rule.enabled = action == "enable"
+        db.commit()
+        text = f"已{'启用' if rule.enabled else '停用'}告警规则「{rule_name}」。"
+    result = _alert_rule_list_answer(db, "查看告警规则列表", datasource_id)
+    if result is None:
+        return _table_reply("alert_rule_manage", text, ["规则"], [[rule_name]])
+    result["intent"] = "alert_rule_manage"
+    result["answer"] = text + "\n" + result["answer"]
+    return result
+
+
+def _alert_stats_answer(
+    db, message: str, datasource_id: int | None
+) -> dict | None:
+    if not any(
+        word in message
+        for word in (
+            "告警统计",
+            "未处置",
+            "告警数量",
+            "几条告警",
+            "触发了几条",
+            "告警情况",
+            "告警汇总",
+        )
+    ):
+        return None
+    query = select(AlertEvent)
+    if datasource_id is not None:
+        query = query.where(
+            AlertEvent.rule_id.in_(
+                select(AlertRule.id).where(
+                    AlertRule.metric_id.in_(
+                        select(Metric.id).where(Metric.datasource_id == datasource_id)
+                    )
+                )
+            )
+        )
+    events = db.execute(query).scalars().all()
+    period_text = ""
+    if "今天" in message or "今日" in message:
+        events = [
+            event for event in events if event.created_at.date() == date.today()
+        ]
+        period_text = "今日"
+    elif "本周" in message:
+        start = date.today() - timedelta(days=6)
+        events = [event for event in events if event.created_at.date() >= start]
+        period_text = "近 7 天"
+    elif "本月" in message:
+        start = date.today().replace(day=1)
+        events = [event for event in events if event.created_at.date() >= start]
+        period_text = "本月"
+
+    counts = {"firing": 0, "acknowledged": 0, "closed": 0}
+    levels: dict[str, int] = {}
+    for event in events:
+        counts[event.status] = counts.get(event.status, 0) + 1
+        if event.status in ("firing", "acknowledged"):
+            levels[event.level] = levels.get(event.level, 0) + 1
+    open_total = counts["firing"] + counts["acknowledged"]
+    level_text = "、".join(
+        f"{level} {count} 条" for level, count in sorted(levels.items())
+    )
+    scope = f"{period_text}共 {len(events)} 条告警，" if period_text else ""
+    answer = (
+        f"{scope}触发中 {counts['firing']} 条，已确认 {counts['acknowledged']} 条，"
+        f"已关闭 {counts['closed']} 条；未处置（触发中+已确认）{open_total} 条"
+        + (f"（{level_text}）" if level_text else "")
+        + "。"
+    )
+    rows = [
+        ["触发中", counts["firing"]],
+        ["已确认", counts["acknowledged"]],
+        ["已关闭", counts["closed"]],
+        ["未处置合计", open_total],
+    ]
+    return _table_reply(
+        "alert_stats",
+        answer,
+        ["状态", "数量"],
+        rows,
+        [{"type": "alert_events", "count": len(events)}],
+    )
+
+
+def _job_list_answer(db, message: str) -> dict | None:
+    if not any(
+        word in message
+        for word in ("有哪些定时任务", "任务列表", "定时任务列表", "有哪些任务", "查看任务")
+    ):
+        return None
+    jobs = db.execute(select(Job).order_by(Job.id)).scalars().all()
+    if not jobs:
+        return _table_reply("job_list", "当前还没有定时任务。", ["任务"], [])
+    rows = [
+        [
+            job.name,
+            _JOB_TYPE_TEXT.get(job.type, job.type),
+            job.cron,
+            "启用" if job.enabled else "停用",
+            job.last_status or "—",
+            job.last_run_at.strftime("%Y-%m-%d %H:%M") if job.last_run_at else "—",
+        ]
+        for job in jobs
+    ]
+    return _table_reply(
+        "job_list",
+        f"当前共 {len(jobs)} 个定时任务。",
+        ["任务", "类型", "Cron", "状态", "上次结果", "上次执行"],
+        rows,
+        [{"type": "jobs", "count": len(jobs)}],
+    )
+
+
+def _job_runs_answer(db, message: str) -> dict | None:
+    if not any(
+        word in message
+        for word in ("执行记录", "运行记录", "任务日志", "执行情况", "最近执行")
+    ):
+        return None
+    runs = (
+        db.execute(select(JobRun).order_by(JobRun.started_at.desc()).limit(10))
+        .scalars()
+        .all()
+    )
+    if not runs:
+        return _table_reply("job_runs", "还没有任务执行记录。", ["任务"], [])
+    job_ids = {run.job_id for run in runs}
+    jobs = {
+        job.id: job.name
+        for job in db.execute(select(Job).where(Job.id.in_(job_ids)))
+        .scalars()
+        .all()
+    }
+    rows = [
+        [
+            run.started_at.strftime("%Y-%m-%d %H:%M"),
+            jobs.get(run.job_id, f"任务#{run.job_id}"),
+            run.status,
+            run.message[:60],
+        ]
+        for run in runs
+    ]
+    return _table_reply(
+        "job_runs",
+        f"最近 {len(runs)} 条任务执行记录。",
+        ["开始时间", "任务", "状态", "说明"],
+        rows,
+        [{"type": "job_runs", "count": len(runs)}],
+    )
+
+
+def _job_manage_answer(db, message: str) -> dict | None:
+    action = ""
+    if any(word in message for word in ("删除", "删掉")):
+        action = "delete"
+    elif any(word in message for word in ("停用", "暂停")):
+        action = "disable"
+    elif any(word in message for word in ("启用", "恢复")):
+        action = "enable"
+    if not action:
+        return None
+    jobs = db.execute(select(Job).order_by(Job.id)).scalars().all()
+    matched = [job for job in jobs if job.name in message]
+    if not matched and "任务" in message:
+        if "巡检" in message or "告警" in message:
+            matched = [job for job in jobs if job.type == "alert_check"]
+        elif "报表" in message or "日报" in message:
+            matched = [job for job in jobs if job.type == "report"]
+        elif "同步" in message:
+            matched = [job for job in jobs if job.type == "metadata_sync"]
+        else:
+            return _job_help_reply(jobs)
+    if not matched:
+        return None
+    if len(matched) != 1 or _looks_like_question(message):
+        return _job_help_reply(jobs)
+    job = matched[0]
+    job_name = job.name
+    if action == "delete":
+        db.delete(job)
+        db.commit()
+        text = f"已删除定时任务「{job_name}」。"
+    else:
+        job.enabled = action == "enable"
+        db.commit()
+        text = f"已{'启用' if job.enabled else '停用'}定时任务「{job_name}」。"
+    try:
+        reload_jobs(db)
+    except Exception:  # noqa: BLE001
+        pass
+    return _table_reply(
+        "job_manage",
+        text,
+        ["任务", "类型", "Cron", "状态"],
+        [
+            [
+                job_name,
+                _JOB_TYPE_TEXT.get(job.type, job.type),
+                job.cron,
+                "启用" if job.enabled else "停用",
+            ]
+        ],
+        [{"type": "job", "job_name": job_name}],
+    )
+
+
+def _job_help_reply(jobs: list[Job]) -> dict:
+    return _table_reply(
+        "job_manage",
+        "定时任务支持停用、启用、删除，请用陈述句并指明任务名，"
+        "例如：停用测试日报任务。",
+        ["任务", "类型", "状态"],
+        [
+            [job.name, _JOB_TYPE_TEXT.get(job.type, job.type), "启用" if job.enabled else "停用"]
+            for job in jobs
+        ],
+    )
+
+
+def _datasource_list_answer(db, message: str) -> dict | None:
+    if not any(
+        word in message
+        for word in (
+            "有哪些数据源",
+            "数据源列表",
+            "有哪些数据库",
+            "数据库列表",
+            "连接了哪些",
+            "哪些库",
+        )
+    ):
+        return None
+    sources = db.execute(select(DataSource).order_by(DataSource.id)).scalars().all()
+    if not sources:
+        return _table_reply("datasource", "还没有配置数据源。", ["数据源"], [])
+    counts = {
+        row[0]: row[1]
+        for row in db.execute(
+            select(TableMeta.datasource_id, func.count())
+            .group_by(TableMeta.datasource_id)
+        ).all()
+    }
+    rows = []
+    for source in sources:
+        if source.type == "sqlite":
+            location = source.database
+        else:
+            location = f"{source.host or '127.0.0.1'}:{source.port or ''}/{source.database}"
+        rows.append(
+            [
+                source.name,
+                source.type,
+                location,
+                "启用" if source.enabled else "停用",
+                counts.get(source.id, 0),
+            ]
+        )
+    return _table_reply(
+        "datasource",
+        f"当前共 {len(sources)} 个数据源。",
+        ["数据源", "类型", "连接", "状态", "已同步表数"],
+        rows,
+        [{"type": "datasource", "count": len(sources)}],
+    )
+
+
+def _table_schema_answer(
+    db, message: str, datasource: DataSource | None
+) -> dict | None:
+    if not any(
+        word in message for word in ("字段", "表结构", "列定义", "有哪些列", "表定义")
+    ):
+        return None
+    tables = _sync_tables(db, datasource.id if datasource is not None else None)
+    lowered = message.lower()
+
+    def _table_mentioned(table: TableMeta) -> bool:
+        if table.table_name.lower() in lowered:
+            return True
+        comment = (table.table_comment or "").strip()
+        if comment and (comment in message or comment.replace("表", "") in message):
+            return True
+        return False
+
+    matched = [table for table in tables if _table_mentioned(table)]
+    if not matched:
+        matched = [
+            table
+            for table in tables
+            if table.theme and table.theme != "其他" and table.theme in message
+        ]
+    if not matched:
+        return None
+    table = matched[0]
+    columns = [
+        column
+        for column in json_loads(table.columns_json, [])
+        if isinstance(column, dict)
+    ]
+    if not columns:
+        return _table_reply(
+            "table_schema",
+            f"表「{table.table_name}」还没有字段信息，请先同步表结构。",
+            ["表"],
+            [[table.table_name]],
+        )
+    rows = [
+        [
+            column.get("name", ""),
+            column.get("type", ""),
+            "是" if column.get("nullable", True) else "否",
+            "是" if column.get("primary_key") else "",
+            column.get("comment") or "",
+        ]
+        for column in columns[:40]
+    ]
+    return _table_reply(
+        "table_schema",
+        f"表「{table.table_name}」共 {len(columns)} 个字段（主题：{table.theme}）。",
+        ["字段", "类型", "可空", "主键", "注释"],
+        rows,
+        [{"type": "table", "table_id": table.id}],
+        truncated=len(columns) > 40,
+    )
+
+
+def _channel_summary(channel: NotificationChannel) -> str:
+    config = channel_out(channel)["config_masked"]
+    if channel.type == "email":
+        targets = config.get("to_addrs") or []
+        return f"{config.get('smtp_host', '')} → {', '.join(targets)}"
+    if channel.type == "wecom":
+        return "webhook 已配置"
+    return "模板消息已配置"
+
+
+def _channel_list_answer(db, message: str) -> dict | None:
+    if not any(
+        word in message
+        for word in ("通知渠道", "渠道列表", "有哪些渠道", "邮件渠道", "企微渠道")
+    ):
+        return None
+    channels = (
+        db.execute(select(NotificationChannel).order_by(NotificationChannel.id))
+        .scalars()
+        .all()
+    )
+    if not channels:
+        return _table_reply("channel", "还没有配置通知渠道。", ["渠道"], [])
+    rows = [
+        [
+            channel.name,
+            _CHANNEL_TYPE_TEXT.get(channel.type, channel.type),
+            "启用" if channel.enabled else "停用",
+            _channel_summary(channel),
+        ]
+        for channel in channels
+    ]
+    return _table_reply(
+        "channel",
+        f"当前共 {len(channels)} 个通知渠道。",
+        ["渠道", "类型", "状态", "配置摘要"],
+        rows,
+        [{"type": "channel", "count": len(channels)}],
+    )
+
+
+def _system_status_answer(db, message: str) -> dict | None:
+    if not any(
+        word in message
+        for word in ("系统状态", "运行状态", "系统概况", "数据概况", "统计概览", "系统信息")
+    ):
+        return None
+    firing = db.execute(
+        select(AlertEvent).where(AlertEvent.status.in_(["firing", "acknowledged"]))
+    ).scalars().all()
+    counts = [
+        ["数据源", len(db.execute(select(DataSource)).scalars().all())],
+        ["已同步表", len(db.execute(select(TableMeta)).scalars().all())],
+        ["指标", len(db.execute(select(Metric)).scalars().all())],
+        ["报表", len(db.execute(select(Report)).scalars().all())],
+        ["报表快照", len(db.execute(select(ReportSnapshot)).scalars().all())],
+        ["定时任务", len(db.execute(select(Job)).scalars().all())],
+        ["通知渠道", len(db.execute(select(NotificationChannel)).scalars().all())],
+        ["未处置告警", len(firing)],
+        [
+            "大模型",
+            f"已启用（{settings.llm_model}）" if settings.llm_base_url else "未配置",
+        ],
+    ]
+    answer = "系统运行概况：" + "，".join(f"{name} {value}" for name, value in counts) + "。"
+    return _table_reply(
+        "system",
+        answer,
+        ["项目", "数值"],
+        counts,
+        [{"type": "system"}],
+    )
+
+
+def _audit_list_answer(db, message: str) -> dict | None:
+    if not any(
+        word in message for word in ("操作日志", "审计日志", "最近操作", "操作记录")
+    ):
+        return None
+    logs = (
+        db.execute(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(10))
+        .scalars()
+        .all()
+    )
+    if not logs:
+        return _table_reply("audit", "还没有操作日志。", ["时间"], [])
+    rows = [
+        [
+            log.created_at.strftime("%Y-%m-%d %H:%M"),
+            log.actor,
+            log.action,
+            log.object_type,
+            log.status_code,
+        ]
+        for log in logs
+    ]
+    return _table_reply(
+        "audit",
+        f"最近 {len(logs)} 条操作记录。",
+        ["时间", "操作者", "操作", "对象", "状态码"],
+        rows,
+        [{"type": "audit", "count": len(logs)}],
+    )
+
+
+def _chitchat_answer(message: str) -> dict | None:
+    text = message.strip().lower()
+    greetings = (
+        "你好",
+        "您好",
+        "在吗",
+        "在不在",
+        "谢谢",
+        "感谢",
+        "辛苦",
+        "早上好",
+        "下午好",
+        "晚上好",
+        "哈喽",
+    )
+    if len(text) <= 12 and (text in ("hi", "hello", "hey") or any(word in text for word in greetings)):
+        return {
+            "intent": "chitchat",
+            "answer": (
+                "你好，我是风控报表智能体。可以查指标、看趋势与环比、生成报表、"
+                "巡检处置告警、配置定时任务，也可以直接提一个数据问题。"
+            ),
+            "data": None,
+            "sources": [],
+        }
+    if len(text) <= 12 and any(word in text for word in ("你是谁", "你叫什么")):
+        return {
+            "intent": "chitchat",
+            "answer": (
+                "我是风控报表智能体，负责取数、报表、告警与定时任务；"
+                "所有查询只读执行，结果附口径与来源。"
+            ),
+            "data": None,
+            "sources": [],
+        }
+    return None
+
+
 def chat(
     db,
     message: str,
@@ -1524,7 +2333,14 @@ def chat(
     datasource_id: int | None = None,
     history=None,
 ) -> dict:
-    message = message.strip()
+    message = (message or "").strip()
+    if not message:
+        return {
+            "intent": "help",
+            "answer": "请输入问题，例如：昨天的不良贷款率是多少？",
+            "data": None,
+            "sources": [],
+        }
     datasource = None
     if datasource_id is not None:
         datasource = db.get(DataSource, datasource_id)
@@ -1537,6 +2353,22 @@ def chat(
             }
     resolve_date = parse_biz_date(message, biz_date)
 
+    rule_manage_result = _alert_rule_manage_answer(db, message, datasource_id)
+    if rule_manage_result is not None:
+        return rule_manage_result
+
+    job_manage_result = _job_manage_answer(db, message)
+    if job_manage_result is not None:
+        return job_manage_result
+
+    job_runs_result = _job_runs_answer(db, message)
+    if job_runs_result is not None:
+        return job_runs_result
+
+    job_list_result = _job_list_answer(db, message)
+    if job_list_result is not None:
+        return job_list_result
+
     job_result = _create_job_answer(db, message, datasource_id)
     if job_result is not None:
         return job_result
@@ -1548,6 +2380,14 @@ def chat(
     view_result = _report_view_answer(db, message)
     if view_result is not None:
         return view_result
+
+    history_result = _report_history_answer(db, message)
+    if history_result is not None:
+        return history_result
+
+    report_list_result = _report_list_answer(db, message)
+    if report_list_result is not None:
+        return report_list_result
 
     reports = db.execute(select(Report)).scalars().all()
     named_report = next((item for item in reports if item.name in message), None)
@@ -1566,29 +2406,49 @@ def chat(
     if wants_alert_check:
         return _alert_check_answer(db, resolve_date, datasource_id)
     if asks_alert:
+        rule_list_result = _alert_rule_list_answer(db, message, datasource_id)
+        if rule_list_result is not None:
+            return rule_list_result
         rule_result = _create_rule_answer(db, message, datasource_id)
         if rule_result is not None:
             return rule_result
         action_result = _alert_action_answer(db, message, datasource_id)
         if action_result is not None:
             return action_result
+        stats_result = _alert_stats_answer(db, message, datasource_id)
+        if stats_result is not None:
+            return stats_result
         return _alert_answer(db, datasource_id)
 
-    if "有哪些指标" in message or "指标列表" in message:
-        metrics_query = select(Metric)
-        if datasource_id is not None:
-            metrics_query = metrics_query.where(Metric.datasource_id == datasource_id)
-        metrics = db.execute(metrics_query).scalars().all()
-        names = "、".join(metric.name for metric in metrics) or "暂无指标"
-        return {
-            "intent": "help",
-            "answer": f"当前指标库共 {len(metrics)} 个指标：{names}",
-            "data": None,
-            "sources": [],
-        }
+    if any(word in message for word in ("有哪些指标", "指标列表", "指标清单")):
+        return _metric_list_answer(db, datasource_id)
+
+    schema_result = _table_schema_answer(db, message, datasource)
+    if schema_result is not None:
+        return schema_result
 
     if any(word in message for word in ("有哪些表", "表列表", "哪些数据表", "表结构")):
         return _table_list_answer(db, datasource)
+
+    datasource_result = _datasource_list_answer(db, message)
+    if datasource_result is not None:
+        return datasource_result
+
+    channel_result = _channel_list_answer(db, message)
+    if channel_result is not None:
+        return channel_result
+
+    system_result = _system_status_answer(db, message)
+    if system_result is not None:
+        return system_result
+
+    audit_result = _audit_list_answer(db, message)
+    if audit_result is not None:
+        return audit_result
+
+    chitchat_result = _chitchat_answer(message)
+    if chitchat_result is not None:
+        return chitchat_result
 
     if any(word in message for word in ("对比", "比较", "相比")):
         compare_metrics = find_metrics(db, message, datasource_id)
@@ -1614,6 +2474,13 @@ def chat(
         if trend_metric is not None:
             return _trend_answer(db, trend_metric, resolve_date, _trend_days(message))
 
+    understands_metric = find_metric(db, message, datasource_id)
+    if understands_metric is not None and any(
+        word in message
+        for word in ("定义", "口径", "含义", "什么意思", "怎么算", "如何计算", "公式", "计算逻辑")
+    ):
+        return _metric_explain_answer(understands_metric)
+
     if settings.llm_base_url and _wants_breakdown(message):
         breakdown = _nl2sql_answer(db, message, resolve_date, datasource_id)
         if breakdown is not None:
@@ -1638,6 +2505,10 @@ def chat(
     nl2sql_result = _nl2sql_answer(db, message, resolve_date, datasource_id)
     if nl2sql_result is not None:
         return nl2sql_result
+
+    chitchat_fallback = _chitchat_answer(message)
+    if chitchat_fallback is not None:
+        return chitchat_fallback
 
     return {
         "intent": "help",

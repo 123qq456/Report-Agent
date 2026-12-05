@@ -896,17 +896,18 @@ details pre { margin-top: 8px; }
         <div class="welcome">
           <div class="welcome-eyebrow">ASK IN PLAIN LANGUAGE</div>
           <h1>问一句，<span class="grad">风控数据</span>就有了</h1>
-          <p>查指标、看趋势、做环比、出日报、排定时任务、看告警、翻数据表。所有查询只读执行，结果附口径与来源；支持多轮追问，配置大模型后还可自然语言查数。</p>
+          <p>查指标、看趋势、做环比、出日报、排定时任务、看告警、翻数据表，还能查指标口径、报表快照、告警规则与系统运行情况。所有查询只读执行，结果附口径与来源；支持多轮追问，配置大模型后还可自然语言查数。</p>
           <div class="capability-grid">
             <div class="capability"><span class="cap-icon">查</span><div><b>指标与趋势</b><span>按口径取数，看区间走势、环比/同比、多指标对比，支持追问。</span></div></div>
-            <div class="capability"><span class="cap-icon">报</span><div><b>日报快照</b><span>一句话生成报表，随时查看与增删指标。</span></div></div>
-            <div class="capability"><span class="cap-icon">警</span><div><b>告警巡检与处置</b><span>执行检查、确认或关闭事件，一句话配置阈值告警。</span></div></div>
+            <div class="capability"><span class="cap-icon">报</span><div><b>报表与快照</b><span>一句话生成报表，查看指标构成与历史生成记录。</span></div></div>
+            <div class="capability"><span class="cap-icon">警</span><div><b>告警与任务</b><span>巡检处置告警，启停规则与定时任务，查看统计与执行记录。</span></div></div>
           </div>
           <div class="chips">
             <button onclick="sendChat('昨天的不良贷款率是多少？')">昨天的不良率</button>
             <button onclick="sendChat('不良贷款率最近 7 天趋势')">不良率近7天趋势</button>
             <button onclick="sendChat('不良贷款率环比')">不良率环比</button>
             <button onclick="sendChat('对比不良贷款率和逾期率')">对比不良率与逾期率</button>
+            <button onclick="sendChat('不良贷款率的定义是什么？')">不良率口径</button>
             <button onclick="sendChat('生成风控日报')">生成风控日报</button>
             <button onclick="sendChat('查看风控日报包含哪些指标')">查看日报指标</button>
             <button onclick="sendChat('每天早上 8 点生成风控日报')">每天8点生成日报</button>
@@ -914,8 +915,10 @@ details pre { margin-top: 8px; }
             <button onclick="sendChat('执行告警巡检')">执行告警巡检</button>
             <button onclick="sendChat('确认最新告警')">确认最新告警</button>
             <button onclick="sendChat('不良率超过 10% 就告警')">不良率超10%就告警</button>
+            <button onclick="sendChat('有哪些告警规则？')">有哪些告警规则</button>
             <button onclick="sendChat('有哪些表？')">有哪些表</button>
             <button onclick="sendChat('查看借据表前 5 行')">看借据表前5行</button>
+            <button onclick="sendChat('系统运行状态')">系统运行状态</button>
           </div>
           <div class="agent-pulse" id="agentPulse">正在读取数据概况...</div>
         </div>
@@ -925,7 +928,7 @@ details pre { margin-top: 8px; }
           <input id="chatInput" placeholder="试试：昨天的不良贷款率是多少？" autocomplete="off" disabled>
           <button class="primary send" id="chatSend" type="submit" disabled>发送</button>
         </div>
-        <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 趋势 / 环比 / 对比 / 报表 / 告警 / 任务 / 多轮追问</span></div>
+        <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 趋势 / 环比 / 口径 / 报表 / 告警 / 任务 / 数据 / 系统</span></div>
       </form>
     </div>
   </section>
@@ -937,20 +940,36 @@ details pre { margin-top: 8px; }
 const state = { datasources: [], metrics: [], reports: [], channels: [], currentDs: null, chatDatasourceId: null, chatHistory: [] };
 const INTENT_LABELS = {
   metric: "指标查询",
+  metric_list: "指标列表",
+  metric_explain: "指标口径",
   trend: "趋势分析",
   period_compare: "环比对比",
   compare: "指标对比",
   report: "报表生成",
+  report_list: "报表列表",
   report_view: "报表明细",
   report_edit: "报表调整",
+  report_history: "报表快照",
   job: "定时任务",
+  job_list: "任务列表",
+  job_runs: "执行记录",
+  job_manage: "任务管理",
   alert: "告警汇总",
+  alert_stats: "告警统计",
   alert_check: "告警巡检",
-  alert_rule: "告警规则",
+  alert_rule: "新建规则",
+  alert_rule_list: "规则列表",
+  alert_rule_manage: "规则管理",
   alert_action: "告警处理",
   table: "数据预览",
-  meta: "表结构",
+  table_schema: "表结构",
+  meta: "数据表列表",
+  datasource: "数据源",
+  channel: "通知渠道",
+  system: "系统概况",
+  audit: "操作日志",
   nl2sql: "智能查询",
+  chitchat: "问候",
   help: "使用帮助",
   error: "出错了"
 };

@@ -125,3 +125,18 @@ def test_period_compare_anchor():
     assert _period_compare_anchor("昨天的不良率环比") == (
         date.today() - timedelta(days=1)
     ).isoformat()
+
+
+def test_intent_catalog():
+    from app.services.agent import INTENT_CATALOG
+
+    names = [item["name"] for item in INTENT_CATALOG]
+    assert len(names) == len(set(names))
+    assert {"metric", "metric_list", "metric_explain", "period_compare",
+            "report_list", "report_history", "alert_stats", "alert_rule_list",
+            "alert_rule_manage", "job_list", "job_runs", "job_manage",
+            "table_schema", "datasource", "channel", "system", "audit",
+            "chitchat", "help"} <= set(names)
+    for item in INTENT_CATALOG:
+        assert item["label"] and item["kind"] in ("查询", "操作", "系统", "其他")
+        assert item["examples"]

@@ -375,6 +375,77 @@ def test_end_to_end(tmp_path):
     assert check["intent"] == "alert_check"
     assert any("不良率超阈值" in row[0] for row in check["data"]["rows"])
 
+    extra_intents = [
+        ("有哪些指标？", "metric_list", "不良贷款率"),
+        ("不良贷款率的定义是什么？", "metric_explain", "口径"),
+        ("有哪些报表？", "report_list", "报表"),
+        ("测试风控日报最近生成记录", "report_history", "快照"),
+        ("有哪些告警规则？", "alert_rule_list", "告警规则"),
+        ("还有几条未处置告警？", "alert_stats", "未处置"),
+        ("有哪些定时任务？", "job_list", "定时任务"),
+        ("最近任务执行记录", "job_runs", "执行记录"),
+        ("loans 表结构", "table_schema", "字段"),
+        ("有哪些数据源？", "datasource", "数据源"),
+        ("有哪些通知渠道？", "channel", "通知渠道"),
+        ("系统运行状态", "system", "指标"),
+        ("最近操作记录", "audit", "操作记录"),
+        ("你好", "chitchat", "风控报表智能体"),
+    ]
+    for message, intent, keyword in extra_intents:
+        response = client.post(
+            "/api/agent/chat", json={"message": message, "datasource_id": datasource_id}
+        )
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["intent"] == intent, (message, payload)
+        assert keyword in payload["answer"], (message, payload)
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "停用不良率超阈值规则", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["intent"] == "alert_rule_manage"
+    assert "已停用" in response.json()["answer"]
+    rules = {
+        item["name"]: item for item in client.get("/api/alerts/rules").json()
+    }
+    assert rules["不良率超阈值"]["enabled"] is False
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "启用不良率超阈值规则", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    assert "已启用" in response.json()["answer"]
+    rules = {
+        item["name"]: item for item in client.get("/api/alerts/rules").json()
+    }
+    assert rules["不良率超阈值"]["enabled"] is True
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "停用测试日报任务", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["intent"] == "job_manage"
+    assert "已停用" in response.json()["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "启用测试日报任务", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["intent"] == "job_manage"
+    assert "已启用" in response.json()["answer"]
+
+    response = client.get("/api/agent/intents")
+    assert response.status_code == 200
+    intents = response.json()
+    assert len(intents) >= 30
+    names = {item["name"] for item in intents}
+    assert {"metric", "period_compare", "alert_rule_manage", "system", "chitchat"} <= names
+
     response = client.post(
         "/api/agent/chat",
         json={"message": "确认最新告警", "datasource_id": datasource_id},
