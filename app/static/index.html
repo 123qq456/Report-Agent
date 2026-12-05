@@ -896,14 +896,16 @@ details pre { margin-top: 8px; }
         <div class="welcome">
           <div class="welcome-eyebrow">ASK IN PLAIN LANGUAGE</div>
           <h1>问一句，<span class="grad">风控数据</span>就有了</h1>
-          <p>查指标、出日报、排定时任务、看告警、翻数据表。所有查询只读执行，结果附口径与来源；支持多轮追问，配置大模型后还可自然语言查数。</p>
+          <p>查指标、看趋势、做对比、出日报、排定时任务、看告警、翻数据表。所有查询只读执行，结果附口径与来源；支持多轮追问，配置大模型后还可自然语言查数。</p>
           <div class="capability-grid">
-            <div class="capability"><span class="cap-icon">查</span><div><b>指标与追问</b><span>按指标库口径取数，支持“昨天 / 那上月呢？”式追问。</span></div></div>
+            <div class="capability"><span class="cap-icon">查</span><div><b>指标与趋势</b><span>按口径取数，看区间走势、对比多项指标，支持追问。</span></div></div>
             <div class="capability"><span class="cap-icon">报</span><div><b>日报快照</b><span>一句话生成报表，自动汇总全部指标。</span></div></div>
             <div class="capability"><span class="cap-icon">警</span><div><b>告警巡检与规则</b><span>执行规则检查，一句话配置阈值告警。</span></div></div>
           </div>
           <div class="chips">
             <button onclick="sendChat('昨天的不良贷款率是多少？')">昨天的不良率</button>
+            <button onclick="sendChat('不良贷款率最近 7 天趋势')">不良率近7天趋势</button>
+            <button onclick="sendChat('对比不良贷款率和逾期率')">对比不良率与逾期率</button>
             <button onclick="sendChat('生成风控日报')">生成风控日报</button>
             <button onclick="sendChat('每天早上 8 点生成风控日报')">每天8点生成日报</button>
             <button onclick="sendChat('最近有哪些告警？')">最近有哪些告警</button>
@@ -920,7 +922,7 @@ details pre { margin-top: 8px; }
           <input id="chatInput" placeholder="试试：昨天的不良贷款率是多少？" autocomplete="off" disabled>
           <button class="primary send" id="chatSend" type="submit" disabled>发送</button>
         </div>
-        <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 报表 / 告警 / 数据表 / 多轮追问</span></div>
+        <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 趋势 / 对比 / 报表 / 告警 / 任务 / 多轮追问</span></div>
       </form>
     </div>
   </section>
@@ -932,6 +934,8 @@ details pre { margin-top: 8px; }
 const state = { datasources: [], metrics: [], reports: [], channels: [], currentDs: null, chatDatasourceId: null, chatHistory: [] };
 const INTENT_LABELS = {
   metric: "指标查询",
+  trend: "趋势分析",
+  compare: "指标对比",
   report: "报表生成",
   job: "定时任务",
   alert: "告警汇总",

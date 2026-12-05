@@ -54,11 +54,14 @@ def parse_biz_date(text: str, explicit: str | None = None) -> str:
     return default_biz_date()
 
 
-def find_metric(db, text: str, datasource_id: int | None = None) -> Metric | None:
+def find_metrics(
+    db, text: str, datasource_id: int | None = None
+) -> list[Metric]:
+    expanded = text or ""
     for alias, full_name in _METRIC_ALIASES.items():
-        if alias in text:
-            text = text + full_name
-    lowered = (text or "").lower()
+        if alias in expanded:
+            expanded = expanded + full_name
+    lowered = expanded.lower()
     query = select(Metric)
     if datasource_id is not None:
         query = query.where(Metric.datasource_id == datasource_id)
@@ -66,10 +69,21 @@ def find_metric(db, text: str, datasource_id: int | None = None) -> Metric | Non
     matched = [
         metric
         for metric in metrics
-        if metric.name in text or metric.code.lower() in lowered
+        if metric.name in expanded or metric.code.lower() in lowered
     ]
     matched.sort(key=lambda metric: len(metric.name), reverse=True)
-    return matched[0] if matched else None
+    seen = set()
+    result = []
+    for metric in matched:
+        if metric.id not in seen:
+            seen.add(metric.id)
+            result.append(metric)
+    return result
+
+
+def find_metric(db, text: str, datasource_id: int | None = None) -> Metric | None:
+    metrics = find_metrics(db, text, datasource_id)
+    return metrics[0] if metrics else None
 
 
 def find_report(db, text: str) -> Report | None:
@@ -98,6 +112,20 @@ def _is_followup(message: str) -> bool:
     text = message.strip()
     markers = ("呢", "那", "换成", "改成", "再查", "再看", "同样", "这个", "它")
     return len(text) <= 24 and any(marker in text for marker in markers)
+
+
+def _followup_metrics(db, history, datasource_id: int | None) -> list[Metric]:
+    for turn in reversed(history or []):
+        role = turn.get("role") if isinstance(turn, dict) else getattr(turn, "role", "")
+        if role != "user":
+            continue
+        content = (
+            turn.get("content") if isinstance(turn, dict) else getattr(turn, "content", "")
+        ) or ""
+        metrics = find_metrics(db, content, datasource_id)
+        if len(metrics) >= 2:
+            return metrics
+    return []
 
 
 def _sync_tables(db, datasource_id: int | None) -> list[TableMeta]:
@@ -629,8 +657,9 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         "3. 生成报表，例如：生成风控日报\n"
         "4. 告警：最近有哪些告警？/ 执行告警巡检 / 配置规则，例如：不良率超过 10% 就告警\n"
         "5. 查看数据表：有哪些表？/ 查看借据表前 10 行（只读）\n"
-        "6. 配置定时任务：每天 8 点生成风控日报 / 每小时执行告警巡检\n"
-        "7. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
+        "6. 趋势与对比：不良率最近 7 天趋势 / 对比不良率和逾期率\n"
+        "7. 配置定时任务：每天 8 点生成风控日报 / 每小时执行告警巡检\n"
+        "8. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
         f"当前指标：{names}"
     )
 
@@ -658,6 +687,131 @@ def _metric_answer(db, metric: Metric, biz_date: str) -> dict:
                 "sql": result["sql"],
             }
         ],
+    }
+
+
+def _wants_trend(message: str) -> bool:
+    if any(word in message for word in ("趋势", "走势", "变化")):
+        return True
+    if re.search(r"(?:最近|近)\s*\d{1,2}\s*天", message):
+        return True
+    return any(
+        word in message
+        for word in ("近一周", "近两周", "最近一周", "最近两周", "近一个月", "最近一个月")
+    )
+
+
+def _trend_days(message: str) -> int:
+    matched = re.search(r"(?:最近|近)\s*(\d{1,2})\s*天", message)
+    if matched:
+        days = int(matched.group(1))
+    elif any(word in message for word in ("近两周", "最近两周")):
+        days = 14
+    elif any(word in message for word in ("近一个月", "最近一个月")):
+        days = 30
+    else:
+        days = 7
+    return max(2, min(days, 30))
+
+
+def _trend_answer(db, metric: Metric, biz_date: str, days: int) -> dict:
+    end = date.fromisoformat(biz_date)
+    daily = []
+    last_sql = ""
+    for offset in range(days - 1, -1, -1):
+        day = (end - timedelta(days=offset)).isoformat()
+        try:
+            result = compute_metric(db, metric, day, persist=False)
+            daily.append((day, result["value"]))
+            last_sql = result["sql"]
+        except Exception:  # noqa: BLE001
+            daily.append((day, None))
+    valid = [(day, value) for day, value in daily if value is not None]
+    unit = metric.unit or ""
+    suffix = f" {unit}" if unit else ""
+    rows = [
+        [day, _format_value(value, metric.decimals, unit)]
+        for day, value in daily
+    ]
+    if not valid:
+        answer = (
+            f"{metric.name}最近 {days} 天没有取到有效数据，"
+            "请检查指标 SQL 或数据日期。"
+        )
+    else:
+        first_day, first_value = valid[0]
+        last_day, last_value = valid[-1]
+        best = max(valid, key=lambda item: item[1])
+        worst = min(valid, key=lambda item: item[1])
+        change = last_value - first_value
+        answer = (
+            f"{metric.name}近 {days} 天（{first_day} ~ {last_day}）："
+            f"最新 {_format_value(last_value, metric.decimals, unit)}，"
+            f"最高 {_format_value(best[1], metric.decimals, unit)}（{best[0]}），"
+            f"最低 {_format_value(worst[1], metric.decimals, unit)}（{worst[0]}）。\n"
+            f"区间变化 {change:+,.{metric.decimals}f}{suffix}"
+        )
+        if first_value:
+            answer += f"（{change / abs(first_value) * 100:+.2f}%）"
+        answer += "。"
+        if metric.direction != "none" and change != 0:
+            improving = (
+                (metric.direction == "up_is_good" and change > 0)
+                or (metric.direction == "down_is_good" and change < 0)
+            )
+            answer += "风险方向：向好。" if improving else "风险方向：转弱，请关注。"
+    return {
+        "intent": "trend",
+        "answer": answer,
+        "data": {
+            "columns": ["日期", f"{metric.name}{suffix}"],
+            "rows": rows,
+            "truncated": False,
+        },
+        "sources": [
+            {
+                "type": "metric_trend",
+                "metric_id": metric.id,
+                "name": metric.name,
+                "days": days,
+                "sql": last_sql,
+            }
+        ],
+    }
+
+
+def _compare_answer(db, metrics: list[Metric], biz_date: str) -> dict:
+    rows = []
+    lines = []
+    sources = []
+    for metric in metrics[:6]:
+        try:
+            result = compute_metric(db, metric, biz_date, persist=False)
+            value = result["value"]
+            pretty = _format_value(value, metric.decimals, metric.unit)
+            state = "ok" if value is not None else "empty"
+            sources.append(
+                {
+                    "type": "metric",
+                    "metric_id": metric.id,
+                    "name": metric.name,
+                    "sql": result["sql"],
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            pretty = f"异常：{str(exc)[:80]}"
+            state = "error"
+        rows.append([metric.name, pretty, state])
+        lines.append(f"- {metric.name}：{pretty}")
+    return {
+        "intent": "compare",
+        "answer": f"{biz_date} 指标对比（{len(metrics)} 项）：\n" + "\n".join(lines),
+        "data": {
+            "columns": ["指标", "数值", "状态"],
+            "rows": rows,
+            "truncated": False,
+        },
+        "sources": sources,
     }
 
 
@@ -963,11 +1117,26 @@ def chat(
     if any(word in message for word in ("有哪些表", "表列表", "哪些数据表", "表结构")):
         return _table_list_answer(db, datasource)
 
+    if any(word in message for word in ("对比", "比较", "相比")):
+        compare_metrics = find_metrics(db, message, datasource_id)
+        if len(compare_metrics) >= 2:
+            return _compare_answer(db, compare_metrics, resolve_date)
+
+    if _wants_trend(message):
+        trend_metric = find_metric(db, message, datasource_id)
+        if trend_metric is None and _is_followup(message):
+            trend_metric = _followup_metric(db, history, datasource_id)
+        if trend_metric is not None:
+            return _trend_answer(db, trend_metric, resolve_date, _trend_days(message))
+
     metric = find_metric(db, message, datasource_id)
     if metric is not None:
         return _metric_answer(db, metric, resolve_date)
 
     if _is_followup(message):
+        followup_metrics = _followup_metrics(db, history, datasource_id)
+        if len(followup_metrics) >= 2:
+            return _compare_answer(db, followup_metrics, resolve_date)
         followup = _followup_metric(db, history, datasource_id)
         if followup is not None:
             return _metric_answer(db, followup, resolve_date)

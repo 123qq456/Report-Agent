@@ -123,6 +123,54 @@ def test_end_to_end(tmp_path):
     assert response.status_code == 200
 
     response = client.post(
+        "/api/metrics",
+        json={
+            "datasource_id": datasource_id,
+            "name": "M1逾期率",
+            "code": "M1_OD_RATE",
+            "category": "资产质量",
+            "unit": "%",
+            "decimals": 2,
+            "sql_template": metric_sql,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "不良贷款率最近 7 天趋势", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    trend = response.json()
+    assert trend["intent"] == "trend"
+    assert len(trend["data"]["rows"]) == 7
+
+    response = client.post(
+        "/api/agent/chat",
+        json={
+            "message": "对比不良贷款率和逾期率",
+            "datasource_id": datasource_id,
+        },
+    )
+    assert response.status_code == 200, response.text
+    compare = response.json()
+    assert compare["intent"] == "compare"
+    assert len(compare["data"]["rows"]) == 2
+
+    response = client.post(
+        "/api/agent/chat",
+        json={
+            "message": "那最近 3 天呢？",
+            "datasource_id": datasource_id,
+            "history": [{"role": "user", "content": "对比不良贷款率和逾期率"}],
+        },
+    )
+    assert response.status_code == 200, response.text
+    followup_trend = response.json()
+    assert followup_trend["intent"] == "trend"
+    assert len(followup_trend["data"]["rows"]) == 3
+
+    response = client.post(
         "/api/agent/chat",
         json={"message": "当不良贷款率超过 50% 时告警", "datasource_id": datasource_id},
     )
@@ -306,7 +354,7 @@ def test_end_to_end(tmp_path):
     assert response.status_code == 200
     stats = response.json()
     assert stats["datasources"] == 1
-    assert stats["metrics"] == 1
+    assert stats["metrics"] == 2
     assert stats["tables"] == 1
 
     response = client.get("/api/system/audit")
