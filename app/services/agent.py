@@ -782,7 +782,7 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         + "我可以帮你：\n"
         "1. 查询指标，例如：昨天的不良贷款率是多少？\n"
         "2. 多轮追问，例如：那昨天呢？换成上月\n"
-        "3. 生成报表，例如：生成风控日报\n"
+        "3. 报表：生成风控日报 / 把逾期率加到风控日报 / 查看包含哪些指标\n"
         "4. 告警：最近有哪些告警？/ 执行告警巡检 / 确认或关闭最新告警 / 配置规则\n"
         "5. 查看数据表：有哪些表？/ 查看借据表前 10 行（只读）\n"
         "6. 趋势与对比：不良率最近 7 天趋势 / 对比不良率和逾期率\n"
@@ -940,6 +940,169 @@ def _compare_answer(db, metrics: list[Metric], biz_date: str) -> dict:
             "truncated": False,
         },
         "sources": sources,
+    }
+
+
+_REPORT_ADD_WORDS = (
+    "添加", "加上", "加到", "加入", "增加", "加进", "放进", "放入", "输出到", "写到", "加个",
+)
+_REPORT_REMOVE_WORDS = ("移除", "去掉", "删除", "删掉", "去除", "拿掉")
+
+
+def _resolve_report(db, message: str) -> tuple[Report | None, list[Report]]:
+    reports = db.execute(select(Report)).scalars().all()
+    named = next((report for report in reports if report.name in message), None)
+    if named is not None:
+        return named, reports
+    if "报表" in message and len(reports) == 1:
+        return reports[0], reports
+    return None, reports
+
+
+def _report_members(db, report: Report) -> tuple[list[int], dict[int, Metric]]:
+    metric_ids = json_loads(report.metric_ids_json, [])
+    metrics = {}
+    if metric_ids:
+        metrics = {
+            metric.id: metric
+            for metric in db.execute(
+                select(Metric).where(Metric.id.in_(metric_ids))
+            )
+            .scalars()
+            .all()
+        }
+    return metric_ids, metrics
+
+
+def _report_edit_answer(
+    db, message: str, datasource_id: int | None
+) -> dict | None:
+    if any(word in message for word in _REPORT_ADD_WORDS):
+        action = "add"
+    elif any(word in message for word in _REPORT_REMOVE_WORDS):
+        action = "remove"
+    else:
+        return None
+    report, reports = _resolve_report(db, message)
+    if report is None:
+        if "报表" in message:
+            names = "、".join(item.name for item in reports) or "暂无报表"
+            return {
+                "intent": "report_edit",
+                "answer": f"请指明要调整的报表，当前报表：{names}。",
+                "data": None,
+                "sources": [],
+            }
+        return None
+    if message.rstrip().endswith(("？", "?")) or any(
+        word in message for word in ("吗", "么")
+    ):
+        return {
+            "intent": "report_edit",
+            "answer": (
+                "报表调整需要陈述式指令，例如：把逾期率加到风控日报、"
+                "从风控日报移除逾期率。"
+            ),
+            "data": None,
+            "sources": [],
+        }
+
+    metrics = find_metrics(db, message, datasource_id)
+    if not metrics:
+        query = select(Metric)
+        if datasource_id is not None:
+            query = query.where(Metric.datasource_id == datasource_id)
+        available = db.execute(query).scalars().all()
+        names = "、".join(metric.name for metric in available[:12]) or "暂无指标"
+        return {
+            "intent": "report_edit",
+            "answer": f"没有识别到要调整的指标，当前可用指标：{names}。",
+            "data": None,
+            "sources": [],
+        }
+
+    metric_ids, _ = _report_members(db, report)
+    changes = []
+    for metric in metrics:
+        if action == "add":
+            if metric.id in metric_ids:
+                changes.append((metric, "已在报表中"))
+            else:
+                metric_ids.append(metric.id)
+                changes.append((metric, "已添加"))
+        else:
+            if metric.id in metric_ids:
+                metric_ids.remove(metric.id)
+                changes.append((metric, "已移除"))
+            else:
+                changes.append((metric, "不在报表中"))
+
+    changed = any(status in ("已添加", "已移除") for _, status in changes)
+    if changed:
+        report.metric_ids_json = json_dumps(metric_ids)
+        db.commit()
+        db.refresh(report)
+    _, members = _report_members(db, report)
+    lines = [
+        (
+            f"已更新报表「{report.name}」："
+            f"{'新增' if action == 'add' else '移除'} "
+            f"{sum(1 for _, status in changes if status in ('已添加', '已移除'))} 个指标，"
+            f"当前共 {len(json_loads(report.metric_ids_json, []))} 个指标。"
+        )
+        if changed
+        else f"报表「{report.name}」未发生变化。"
+    ]
+    lines.extend(f"- {metric.name}：{status}" for metric, status in changes)
+    if changed:
+        lines.append("下次生成报表将使用新的指标集合。")
+    current_names = "、".join(
+        members[metric_id].name
+        for metric_id in json_loads(report.metric_ids_json, [])
+        if metric_id in members
+    ) or "暂无指标"
+    lines.append(f"当前指标：{current_names}")
+    return {
+        "intent": "report_edit",
+        "answer": "\n".join(lines),
+        "data": {
+            "columns": ["指标", "结果"],
+            "rows": [[metric.name, status] for metric, status in changes],
+            "truncated": False,
+        },
+        "sources": [
+            {
+                "type": "report",
+                "report_id": report.id,
+                "metric_ids": json_loads(report.metric_ids_json, []),
+            }
+        ],
+    }
+
+
+def _report_view_answer(db, message: str) -> dict | None:
+    if not any(word in message for word in ("包含", "有哪些指标", "成员", "组成", "指标列表")):
+        return None
+    report, _ = _resolve_report(db, message)
+    if report is None:
+        return None
+    metric_ids, metrics = _report_members(db, report)
+    names = [metrics[metric_id] for metric_id in metric_ids if metric_id in metrics]
+    if not names:
+        answer = f"报表「{report.name}」尚未配置指标，可以说：把逾期率加到{report.name}。"
+    else:
+        lines = [f"报表「{report.name}」包含 {len(names)} 个指标："]
+        lines.extend(f"- {metric.name}（{metric.code}）" for metric in names)
+        answer = "\n".join(lines)
+    return {
+        "intent": "report_view",
+        "answer": answer,
+        "data": {
+            "columns": ["指标", "编码", "单位"],
+            "rows": [[metric.name, metric.code, metric.unit] for metric in names],
+            "truncated": False,
+        },
+        "sources": [{"type": "report", "report_id": report.id}],
     }
 
 
@@ -1206,6 +1369,14 @@ def chat(
     job_result = _create_job_answer(db, message, datasource_id)
     if job_result is not None:
         return job_result
+
+    edit_result = _report_edit_answer(db, message, datasource_id)
+    if edit_result is not None:
+        return edit_result
+
+    view_result = _report_view_answer(db, message)
+    if view_result is not None:
+        return view_result
 
     reports = db.execute(select(Report)).scalars().all()
     named_report = next((item for item in reports if item.name in message), None)

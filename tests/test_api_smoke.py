@@ -221,6 +221,31 @@ def test_end_to_end(tmp_path):
     assert response.content[:2] == b"PK"
 
     response = client.post(
+        "/api/agent/chat",
+        json={"message": "把M1逾期率加到测试风控日报", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["intent"] == "report_edit"
+    assert len(client.get(f"/api/reports/{report_id}").json()["metric_ids"]) == 2
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "测试风控日报包含哪些指标？", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    view_answer = response.json()
+    assert view_answer["intent"] == "report_view"
+    assert "M1逾期率" in view_answer["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "把M1逾期率从测试风控日报移除", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["intent"] == "report_edit"
+    assert len(client.get(f"/api/reports/{report_id}").json()["metric_ids"]) == 1
+
+    response = client.post(
         "/api/alerts/rules",
         json={
             "name": "不良率超阈值",
