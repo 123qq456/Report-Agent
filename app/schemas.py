@@ -157,7 +157,13 @@ class ChannelTestIn(BaseModel):
     content: str = "这是一条来自报表智能体的测试消息。"
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
+
+
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     biz_date: str | None = None
     datasource_id: int | None = None
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)

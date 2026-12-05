@@ -896,16 +896,19 @@ details pre { margin-top: 8px; }
         <div class="welcome">
           <div class="welcome-eyebrow">ASK IN PLAIN LANGUAGE</div>
           <h1>问一句，<span class="grad">风控数据</span>就有了</h1>
-          <p>查指标、出日报、看告警。所有查询只读执行，结果附口径与来源；配置大模型后还可直接查询已同步的数据表。</p>
+          <p>查指标、出日报、看告警、翻数据表。所有查询只读执行，结果附口径与来源；支持多轮追问，配置大模型后还可自然语言查数。</p>
           <div class="capability-grid">
-            <div class="capability"><span class="cap-icon">查</span><div><b>指标查询</b><span>按指标库口径取数，支持“昨天 / 今天 / 上月”。</span></div></div>
+            <div class="capability"><span class="cap-icon">查</span><div><b>指标与追问</b><span>按指标库口径取数，支持“昨天 / 那上月呢？”式追问。</span></div></div>
             <div class="capability"><span class="cap-icon">报</span><div><b>日报快照</b><span>一句话生成报表，自动汇总全部指标。</span></div></div>
-            <div class="capability"><span class="cap-icon">警</span><div><b>告警巡检</b><span>汇总触发中事件，附级别与当前值。</span></div></div>
+            <div class="capability"><span class="cap-icon">警</span><div><b>告警巡检</b><span>执行规则检查、汇总触发事件与当前值。</span></div></div>
           </div>
           <div class="chips">
             <button onclick="sendChat('昨天的不良贷款率是多少？')">昨天的不良率</button>
             <button onclick="sendChat('生成风控日报')">生成风控日报</button>
             <button onclick="sendChat('最近有哪些告警？')">最近有哪些告警</button>
+            <button onclick="sendChat('执行告警巡检')">执行告警巡检</button>
+            <button onclick="sendChat('有哪些表？')">有哪些表</button>
+            <button onclick="sendChat('查看借据表前 5 行')">看借据表前5行</button>
           </div>
           <div class="agent-pulse" id="agentPulse">正在读取数据概况...</div>
         </div>
@@ -915,7 +918,7 @@ details pre { margin-top: 8px; }
           <input id="chatInput" placeholder="试试：昨天的不良贷款率是多少？" autocomplete="off" disabled>
           <button class="primary send" id="chatSend" type="submit" disabled>发送</button>
         </div>
-        <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 报表 / 告警 / 大模型 NL2SQL</span></div>
+        <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 报表 / 告警 / 数据表 / 多轮追问</span></div>
       </form>
     </div>
   </section>
@@ -924,7 +927,18 @@ details pre { margin-top: 8px; }
 <div class="toast" id="toast"></div>
 
 <script>
-const state = { datasources: [], metrics: [], reports: [], channels: [], currentDs: null, chatDatasourceId: null };
+const state = { datasources: [], metrics: [], reports: [], channels: [], currentDs: null, chatDatasourceId: null, chatHistory: [] };
+const INTENT_LABELS = {
+  metric: "指标查询",
+  report: "报表生成",
+  alert: "告警汇总",
+  alert_check: "告警巡检",
+  table: "数据预览",
+  meta: "表结构",
+  nl2sql: "智能查询",
+  help: "使用帮助",
+  error: "出错了"
+};
 const THEMES = ["客户", "账户", "借据", "还款", "逾期", "交易", "额度", "担保", "催收", "反欺诈", "其他"];
 
 const CHANNEL_EXAMPLES = {
@@ -1675,6 +1689,7 @@ $("#alertOperator").addEventListener("change", (event) => {
 
 function clearChatMessages() {
   document.querySelectorAll("#chatLog .msg").forEach((node) => node.remove());
+  state.chatHistory = [];
   $("#chatLog").scrollTop = 0;
 }
 
@@ -1770,15 +1785,18 @@ async function sendChat(message) {
   }
   addChatMessage("user", esc(message));
   $("#chatInput").value = "";
+  const history = state.chatHistory.slice(-10);
   try {
     const result = await api("/api/agent/chat", {
       method: "POST",
       body: JSON.stringify({
         message,
-        datasource_id: state.chatDatasourceId
+        datasource_id: state.chatDatasourceId,
+        history
       })
     });
-    let html = `<div class="msg-title">智能体 · ${esc(result.intent || "")}</div><div>${esc(result.answer).replace(/\n/g, "<br>")}</div>`;
+    const intentLabel = INTENT_LABELS[result.intent] || result.intent || "";
+    let html = `<div class="msg-title">智能体 · ${esc(intentLabel)}</div><div>${esc(result.answer).replace(/\n/g, "<br>")}</div>`;
     if (result.data && result.data.columns && result.data.columns.length) {
       html += renderTable(result.data.columns, result.data.rows);
     }
@@ -1786,6 +1804,9 @@ async function sendChat(message) {
       html += `<details><summary>数据来源与口径</summary><pre>${esc(JSON.stringify(result.sources, null, 2))}</pre></details>`;
     }
     addChatMessage("assistant", html);
+    state.chatHistory.push({ role: "user", content: message });
+    state.chatHistory.push({ role: "assistant", content: result.answer || "" });
+    state.chatHistory = state.chatHistory.slice(-10);
   } catch (err) {
     addChatMessage("assistant", `<span class="err">${esc(err.message)}</span>`);
   }

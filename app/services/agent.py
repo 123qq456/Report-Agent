@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.models import AlertEvent, AlertRule, DataSource, Metric, Report, TableMeta
+from app.services.alerts import evaluate_rules
 from app.services.connectors import execute_readonly
 from app.services.metrics import compute_metric
 from app.services.reports import generate_snapshot
@@ -69,6 +70,193 @@ def find_report(db, text: str) -> Report | None:
     return reports[0] if len(reports) == 1 else None
 
 
+def _followup_metric(db, history, datasource_id: int | None) -> Metric | None:
+    for turn in reversed(history or []):
+        role = turn.get("role") if isinstance(turn, dict) else getattr(turn, "role", "")
+        if role != "user":
+            continue
+        content = (
+            turn.get("content") if isinstance(turn, dict) else getattr(turn, "content", "")
+        ) or ""
+        metric = find_metric(db, content, datasource_id)
+        if metric is not None:
+            return metric
+    return None
+
+
+def _is_followup(message: str) -> bool:
+    text = message.strip()
+    markers = ("呢", "那", "换成", "改成", "再查", "再看", "同样", "这个", "它")
+    return len(text) <= 24 and any(marker in text for marker in markers)
+
+
+def _sync_tables(db, datasource_id: int | None) -> list[TableMeta]:
+    query = select(TableMeta).order_by(TableMeta.confirmed.desc(), TableMeta.id)
+    if datasource_id is not None:
+        query = query.where(TableMeta.datasource_id == datasource_id)
+    return list(db.execute(query).scalars().all())
+
+
+def _table_list_answer(db, datasource: DataSource | None) -> dict:
+    tables = _sync_tables(db, datasource.id if datasource is not None else None)
+    if not tables:
+        return {
+            "intent": "meta",
+            "answer": "当前数据库还没有同步表结构。请先在「数据源」页执行「同步识别」。",
+            "data": None,
+            "sources": [],
+        }
+    lines = [f"当前数据库已同步 {len(tables)} 张表："]
+    for table in tables[:20]:
+        mark = "已确认" if table.confirmed else "待确认"
+        lines.append(
+            f"- {table.table_name}（主题：{table.theme}，{mark}）"
+            f"{'：' + table.table_comment if table.table_comment else ''}"
+        )
+    return {
+        "intent": "meta",
+        "answer": "\n".join(lines),
+        "data": {
+            "columns": ["表名", "主题", "状态", "说明"],
+            "rows": [
+                [
+                    table.table_name,
+                    table.theme,
+                    "已确认" if table.confirmed else "待确认",
+                    table.table_comment or "",
+                ]
+                for table in tables[:20]
+            ],
+            "truncated": len(tables) > 20,
+        },
+        "sources": [{"type": "table_meta", "count": len(tables)}],
+    }
+
+
+def _table_preview_answer(
+    db, message: str, datasource: DataSource | None, datasource_id: int | None
+) -> dict | None:
+    if datasource is None:
+        return None
+    lowered = message.lower()
+    wants_data = any(
+        word in message
+        for word in ("查看", "看看", "看一下", "前", "行", "条", "样本", "明细", "数据", "记录")
+    )
+    if not wants_data:
+        return None
+    tables = _sync_tables(db, datasource_id)
+    matched = None
+    for table in sorted(tables, key=lambda item: len(item.table_name), reverse=True):
+        name = (table.table_name or "").lower()
+        if name and name in lowered:
+            matched = table
+            break
+    if matched is None:
+        for table in tables:
+            theme = table.theme or ""
+            if theme and theme != "其他" and theme in message:
+                matched = table
+                break
+    if matched is None or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", matched.table_name):
+        return None
+
+    limit_match = re.search(r"前\s*(\d+)", message) or re.search(
+        r"(\d+)\s*(?:行|条|笔|个)", message
+    )
+    limit = int(limit_match.group(1)) if limit_match else 10
+    limit = max(1, min(limit, 50))
+    sql = f"SELECT * FROM {matched.table_name} LIMIT {limit}"
+    result = execute_readonly(datasource, sql, max_rows=limit)
+    return {
+        "intent": "table",
+        "answer": (
+            f"已从表「{matched.table_name}」读取前 {limit} 行（只读）。"
+            f"{'表说明：' + matched.table_comment if matched.table_comment else ''}"
+        ),
+        "data": {
+            "columns": result["columns"],
+            "rows": result["rows"],
+            "truncated": result["truncated"],
+        },
+        "sources": [
+            {
+                "type": "table_preview",
+                "table": matched.table_name,
+                "theme": matched.theme,
+                "sql": result["sql"],
+            }
+        ],
+    }
+
+
+def _alert_check_answer(
+    db, biz_date: str, datasource_id: int | None = None
+) -> dict:
+    query = select(AlertRule).where(AlertRule.enabled.is_(True))
+    if datasource_id is not None:
+        query = query.where(
+            AlertRule.metric_id.in_(
+                select(Metric.id).where(Metric.datasource_id == datasource_id)
+            )
+        )
+    rules = db.execute(query).scalars().all()
+    if not rules:
+        return {
+            "intent": "alert_check",
+            "answer": "当前数据库没有启用的告警规则，请先在「告警规则」中配置阈值。",
+            "data": None,
+            "sources": [],
+        }
+    results = evaluate_rules(db, biz_date, [rule.id for rule in rules])
+    counts: dict[str, int] = {}
+    for item in results:
+        status = item.get("status", "unknown")
+        counts[status] = counts.get(status, 0) + 1
+    status_text = {
+        "firing": "触发",
+        "duplicate": "已存在未关闭告警",
+        "silenced": "静默期跳过",
+        "normal": "正常",
+        "recovered": "恢复",
+        "no_data": "无数据",
+        "error": "异常",
+    }
+    summary = "、".join(
+        f"{status_text.get(status, status)} {count} 条"
+        for status, count in counts.items()
+    )
+    lines = [
+        f"已完成告警巡检（数据日期 {biz_date}），共 {len(results)} 条规则：{summary}。"
+    ]
+    for item in results:
+        if item.get("status") not in ("firing", "recovered"):
+            continue
+        lines.append(
+            f"- {status_text.get(item['status'], item['status'])}："
+            f"[{next((rule.level for rule in rules if rule.id == item['rule_id']), '')}] "
+            f"{item['rule_name']}，当前值 {item.get('value')}"
+        )
+    return {
+        "intent": "alert_check",
+        "answer": "\n".join(lines),
+        "data": {
+            "columns": ["规则", "状态", "当前值", "数据日期"],
+            "rows": [
+                [
+                    item.get("rule_name", ""),
+                    status_text.get(item.get("status", ""), item.get("status", "")),
+                    item.get("value"),
+                    item.get("biz_date", biz_date),
+                ]
+                for item in results
+            ],
+            "truncated": False,
+        },
+        "sources": [{"type": "alert_check", "count": len(results)}],
+    }
+
+
 def _format_value(value: float | None, decimals: int, unit: str) -> str:
     if value is None:
         return "无数据"
@@ -87,9 +275,11 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         scope
         + "我可以帮你：\n"
         "1. 查询指标，例如：昨天的不良贷款率是多少？\n"
-        "2. 生成报表，例如：生成风控日报\n"
-        "3. 查看告警，例如：最近有哪些告警？\n"
-        "4. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
+        "2. 多轮追问，例如：那昨天呢？换成上月\n"
+        "3. 生成报表，例如：生成风控日报\n"
+        "4. 查看告警：最近有哪些告警？/ 执行告警巡检\n"
+        "5. 查看数据表：有哪些表？/ 查看借据表前 10 行（只读）\n"
+        "6. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
         f"当前指标：{names}"
     )
 
@@ -361,7 +551,11 @@ def _nl2sql_answer(
 
 
 def chat(
-    db, message: str, biz_date: str | None = None, datasource_id: int | None = None
+    db,
+    message: str,
+    biz_date: str | None = None,
+    datasource_id: int | None = None,
+    history=None,
 ) -> dict:
     message = message.strip()
     datasource = None
@@ -386,7 +580,13 @@ def chat(
         if report is not None:
             return _report_answer(db, report, resolve_date)
 
-    if "告警" in message or "预警" in message:
+    asks_alert = "告警" in message or "预警" in message
+    wants_alert_check = asks_alert and any(
+        word in message for word in ("检查", "巡检", "执行", "跑一次", "跑一下")
+    )
+    if wants_alert_check:
+        return _alert_check_answer(db, resolve_date, datasource_id)
+    if asks_alert:
         return _alert_answer(db, datasource_id)
 
     if "有哪些指标" in message or "指标列表" in message:
@@ -402,13 +602,25 @@ def chat(
             "sources": [],
         }
 
+    if any(word in message for word in ("有哪些表", "表列表", "哪些数据表", "表结构")):
+        return _table_list_answer(db, datasource)
+
     metric = find_metric(db, message, datasource_id)
     if metric is not None:
         return _metric_answer(db, metric, resolve_date)
 
+    if _is_followup(message):
+        followup = _followup_metric(db, history, datasource_id)
+        if followup is not None:
+            return _metric_answer(db, followup, resolve_date)
+
     nl2sql_result = _nl2sql_answer(db, message, resolve_date, datasource_id)
     if nl2sql_result is not None:
         return nl2sql_result
+
+    preview = _table_preview_answer(db, message, datasource, datasource_id)
+    if preview is not None:
+        return preview
 
     return {
         "intent": "help",

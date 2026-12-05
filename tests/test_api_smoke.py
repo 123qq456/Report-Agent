@@ -74,6 +74,23 @@ def test_end_to_end(tmp_path):
     assert response.status_code == 200
     assert response.json()["confirmed"] is True
 
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "有哪些表？", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["intent"] == "meta"
+    assert "loans" in response.json()["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "查看 loans 表前 2 行", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["intent"] == "table"
+    assert len(preview["data"]["rows"]) == 2
+
     metric_sql = (
         "SELECT ROUND(100.0 * SUM(CASE WHEN status = 'BAD' OR overdue_days >= 90 "
         "THEN balance ELSE 0 END) / NULLIF(SUM(balance), 0), 4) AS npl_rate\n"
@@ -181,6 +198,31 @@ def test_end_to_end(tmp_path):
     answer = response.json()
     assert answer["intent"] == "metric"
     assert "不良贷款率" in answer["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={
+            "message": "那昨天呢？",
+            "datasource_id": datasource_id,
+            "history": [
+                {"role": "user", "content": "不良贷款率是多少？"},
+                {"role": "assistant", "content": "不良贷款率（数据日期 ...）"},
+            ],
+        },
+    )
+    assert response.status_code == 200, response.text
+    followup = response.json()
+    assert followup["intent"] == "metric"
+    assert "不良贷款率" in followup["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "执行告警巡检", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    check = response.json()
+    assert check["intent"] == "alert_check"
+    assert any("不良率超阈值" in row[0] for row in check["data"]["rows"])
 
     response = client.post(
         "/api/agent/chat",
