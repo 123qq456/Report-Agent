@@ -341,6 +341,17 @@ def test_end_to_end(tmp_path):
 
     response = client.post(
         "/api/agent/chat",
+        json={"message": "不良贷款率环比", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["intent"] == "period_compare"
+    assert "环比" in answer["answer"]
+    source = answer["sources"][0]
+    assert source["previous_date"] < source["current_date"]
+
+    response = client.post(
+        "/api/agent/chat",
         json={
             "message": "那昨天呢？",
             "datasource_id": datasource_id,

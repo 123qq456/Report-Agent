@@ -1,4 +1,5 @@
 """智能问答：规则路由优先，可选大模型 NL2SQL 兜底。"""
+import calendar
 import json
 import re
 from datetime import date, timedelta
@@ -13,6 +14,7 @@ from app.models import (
     DataSource,
     Job,
     Metric,
+    MetricValue,
     NotificationChannel,
     Report,
     TableMeta,
@@ -785,7 +787,7 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         "3. 报表：生成风控日报 / 把逾期率加到风控日报 / 查看包含哪些指标\n"
         "4. 告警：最近有哪些告警？/ 执行告警巡检 / 确认或关闭最新告警 / 配置规则\n"
         "5. 查看数据表：有哪些表？/ 查看借据表前 10 行（只读）\n"
-        "6. 趋势与对比：不良率最近 7 天趋势 / 对比不良率和逾期率\n"
+        "6. 趋势、环比与对比：不良率最近 7 天趋势 / 不良率环比 / 对比不良率和逾期率\n"
         "7. 配置定时任务：每天 8 点生成风控日报 / 每小时执行告警巡检\n"
         "8. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
         f"当前指标：{names}"
@@ -818,6 +820,163 @@ def _metric_answer(db, metric: Metric, biz_date: str) -> dict:
     }
 
 
+_PERIOD_WORDS = (
+    "环比",
+    "同比",
+    "较上月",
+    "比上月",
+    "较上周",
+    "比上周",
+    "较昨日",
+    "比昨日",
+    "较昨天",
+    "比昨天",
+)
+
+
+def _wants_period_compare(message: str) -> bool:
+    return any(word in message for word in _PERIOD_WORDS)
+
+
+def _period_compare_spec(message: str) -> dict:
+    if "同比" in message:
+        return {"mode": "同比", "label": "去年同期", "months": -12}
+    if "上月" in message:
+        return {"mode": "环比", "label": "上月同期", "months": -1}
+    if "上周" in message:
+        return {"mode": "环比", "label": "上周同期", "days": -7}
+    return {"mode": "环比", "label": "上一日", "days": -1}
+
+
+def _period_compare_anchor(message: str, explicit: str | None = None) -> str:
+    """环比/同比的基准期默认取最新业务日，不因“上月”等词整体漂移。"""
+    if explicit:
+        return valid_date(explicit)
+    matched = re.search(r"\d{4}-\d{2}-\d{2}", message or "")
+    if matched:
+        return valid_date(matched.group(0))
+    if "今天" in message:
+        return date.today().isoformat()
+    if "昨天" in message:
+        return (date.today() - timedelta(days=1)).isoformat()
+    return default_biz_date()
+
+
+def _shift_date(biz_date: str, months: int = 0, days: int = 0) -> str:
+    value = date.fromisoformat(biz_date)
+    if months:
+        total = value.year * 12 + value.month - 1 + months
+        year, month = divmod(total, 12)
+        month += 1
+        value = date(
+            year, month, min(value.day, calendar.monthrange(year, month)[1])
+        )
+    if days:
+        value += timedelta(days=days)
+    return value.isoformat()
+
+
+def _metric_value_on(db, metric: Metric, biz_date: str) -> tuple[float | None, str, str]:
+    row = (
+        db.execute(
+            select(MetricValue)
+            .where(
+                MetricValue.metric_id == metric.id,
+                MetricValue.biz_date == biz_date,
+            )
+            .order_by(MetricValue.created_at.desc())
+            .limit(1)
+        )
+        .scalar_one_or_none()
+    )
+    if row is not None and row.value is not None:
+        return row.value, "历史快照", ""
+    result = compute_metric(db, metric, biz_date, persist=False)
+    return result["value"], "实时计算", result["sql"]
+
+
+def _period_compare_answer(db, metric: Metric, biz_date: str, message: str) -> dict:
+    spec = _period_compare_spec(message)
+    previous_date = _shift_date(
+        biz_date,
+        months=spec.get("months", 0),
+        days=spec.get("days", 0),
+    )
+    current, current_source, current_sql = _metric_value_on(db, metric, biz_date)
+    previous, previous_source, _ = _metric_value_on(db, metric, previous_date)
+    label = f"{spec['mode']}（{spec['label']}）"
+
+    if current is None or previous is None:
+        missing = biz_date if current is None else previous_date
+        return {
+            "intent": "period_compare",
+            "answer": f"{metric.name}{label}：无法计算，{missing} 没有可用数据。",
+            "data": None,
+            "sources": [
+                {
+                    "type": "period_compare",
+                    "metric_id": metric.id,
+                    "mode": spec["mode"],
+                    "error": "no_data",
+                }
+            ],
+        }
+
+    diff = current - previous
+    rate = diff / abs(previous) * 100 if previous else None
+    if metric.unit == "%":
+        change_text = f"{diff:+.{metric.decimals}f} 个百分点"
+    else:
+        change_text = f"{diff:+.{metric.decimals}f} {metric.unit}".strip()
+    rate_text = f"{rate:+.2f}%" if rate is not None else "—"
+
+    if round(diff, metric.decimals) == 0:
+        verdict = "与上期持平"
+    elif metric.direction == "down_is_good":
+        verdict = "指标上升，风险承压" if diff > 0 else "指标下降，风险缓解"
+    elif metric.direction == "up_is_good":
+        verdict = "规模增长" if diff > 0 else "规模回落，需关注"
+    else:
+        verdict = "较上期上升" if diff > 0 else "较上期下降"
+
+    answer = (
+        f"{metric.name}{label}：{biz_date} 为 "
+        f"{_format_value(current, metric.decimals, metric.unit)}，"
+        f"{previous_date} 为 "
+        f"{_format_value(previous, metric.decimals, metric.unit)}，"
+        f"变化 {change_text}（{rate_text}），{verdict}。"
+    )
+    return {
+        "intent": "period_compare",
+        "answer": answer,
+        "data": {
+            "columns": ["指标", "当期", "对比期", "变化", "变化率"],
+            "rows": [
+                [
+                    metric.name,
+                    _format_value(current, metric.decimals, metric.unit),
+                    _format_value(previous, metric.decimals, metric.unit),
+                    change_text,
+                    rate_text,
+                ]
+            ],
+            "truncated": False,
+        },
+        "sources": [
+            {
+                "type": "period_compare",
+                "metric_id": metric.id,
+                "mode": spec["mode"],
+                "current_date": biz_date,
+                "previous_date": previous_date,
+                "current_source": current_source,
+                "previous_source": previous_source,
+                "sql": current_sql,
+            }
+        ],
+    }
+
+
 def _wants_trend(message: str) -> bool:
     if any(word in message for word in ("趋势", "走势", "变化")):
         return True
@@ -827,8 +986,6 @@ def _wants_trend(message: str) -> bool:
         word in message
         for word in ("近一周", "近两周", "最近一周", "最近两周", "近一个月", "最近一个月")
     )
-
-
 def _trend_days(message: str) -> int:
     matched = re.search(r"(?:最近|近)\s*(\d{1,2})\s*天", message)
     if matched:
@@ -1437,6 +1594,18 @@ def chat(
         compare_metrics = find_metrics(db, message, datasource_id)
         if len(compare_metrics) >= 2:
             return _compare_answer(db, compare_metrics, resolve_date)
+
+    if _wants_period_compare(message):
+        period_metric = find_metric(db, message, datasource_id)
+        if period_metric is None and _is_followup(message):
+            period_metric = _followup_metric(db, history, datasource_id)
+        if period_metric is not None:
+            return _period_compare_answer(
+                db,
+                period_metric,
+                _period_compare_anchor(message, biz_date),
+                message,
+            )
 
     if _wants_trend(message):
         trend_metric = find_metric(db, message, datasource_id)

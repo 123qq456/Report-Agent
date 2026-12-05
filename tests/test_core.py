@@ -79,3 +79,49 @@ def test_breakdown_routing_predicate(message, expected):
     from app.services.agent import _wants_breakdown
 
     assert _wants_breakdown(message) is expected
+
+
+@pytest.mark.parametrize(
+    ("biz_date", "months", "days", "expected"),
+    [
+        ("2026-12-04", 0, -1, "2026-12-03"),
+        ("2026-01-01", 0, -1, "2025-12-31"),
+        ("2026-03-31", -1, 0, "2026-02-28"),
+        ("2026-12-04", -12, 0, "2025-12-04"),
+        ("2026-12-04", 0, -7, "2026-11-27"),
+    ],
+)
+def test_shift_date(biz_date, months, days, expected):
+    from app.services.agent import _shift_date
+
+    assert _shift_date(biz_date, months=months, days=days) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "mode", "label"),
+    [
+        ("不良贷款率环比", "环比", "上一日"),
+        ("不良贷款率环比上月", "环比", "上月同期"),
+        ("不良贷款率较上周", "环比", "上周同期"),
+        ("不良贷款率同比", "同比", "去年同期"),
+    ],
+)
+def test_period_compare_spec(message, mode, label):
+    from app.services.agent import _period_compare_spec
+
+    spec = _period_compare_spec(message)
+    assert spec["mode"] == mode
+    assert spec["label"] == label
+
+
+def test_period_compare_anchor():
+    from datetime import date, timedelta
+
+    from app.services.agent import _period_compare_anchor
+    from app.utils import default_biz_date
+
+    assert _period_compare_anchor("M1逾期率环比上月") == default_biz_date()
+    assert _period_compare_anchor("2026-12-03 的不良率环比") == "2026-12-03"
+    assert _period_compare_anchor("昨天的不良率环比") == (
+        date.today() - timedelta(days=1)
+    ).isoformat()
