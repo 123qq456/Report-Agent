@@ -896,7 +896,7 @@ details pre { margin-top: 8px; }
         <div class="welcome">
           <div class="welcome-eyebrow">ASK IN PLAIN LANGUAGE</div>
           <h1>问一句，<span class="grad">风控数据</span>就有了</h1>
-          <p>查指标、出日报、看告警、翻数据表。所有查询只读执行，结果附口径与来源；支持多轮追问，配置大模型后还可自然语言查数。</p>
+          <p>查指标、出日报、排定时任务、看告警、翻数据表。所有查询只读执行，结果附口径与来源；支持多轮追问，配置大模型后还可自然语言查数。</p>
           <div class="capability-grid">
             <div class="capability"><span class="cap-icon">查</span><div><b>指标与追问</b><span>按指标库口径取数，支持“昨天 / 那上月呢？”式追问。</span></div></div>
             <div class="capability"><span class="cap-icon">报</span><div><b>日报快照</b><span>一句话生成报表，自动汇总全部指标。</span></div></div>
@@ -905,6 +905,7 @@ details pre { margin-top: 8px; }
           <div class="chips">
             <button onclick="sendChat('昨天的不良贷款率是多少？')">昨天的不良率</button>
             <button onclick="sendChat('生成风控日报')">生成风控日报</button>
+            <button onclick="sendChat('每天早上 8 点生成风控日报')">每天8点生成日报</button>
             <button onclick="sendChat('最近有哪些告警？')">最近有哪些告警</button>
             <button onclick="sendChat('执行告警巡检')">执行告警巡检</button>
             <button onclick="sendChat('不良率超过 10% 就告警')">不良率超10%就告警</button>
@@ -932,6 +933,7 @@ const state = { datasources: [], metrics: [], reports: [], channels: [], current
 const INTENT_LABELS = {
   metric: "指标查询",
   report: "报表生成",
+  job: "定时任务",
   alert: "告警汇总",
   alert_check: "告警巡检",
   alert_rule: "告警规则",

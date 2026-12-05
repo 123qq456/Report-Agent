@@ -224,6 +224,41 @@ def test_end_to_end(tmp_path):
 
     response = client.post(
         "/api/agent/chat",
+        json={"message": "每天早上 7 点生成测试风控日报", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    job_answer = response.json()
+    assert job_answer["intent"] == "job"
+    assert "0 7 * * *" in job_answer["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "每小时执行一次告警巡检", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["intent"] == "job"
+    assert "0 * * * *" in response.json()["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "每天早上 7 点生成测试风控日报", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200
+    assert "已存在" in response.json()["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "每天几点生成报表？", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200
+    assert "陈述式指令" in response.json()["answer"]
+
+    jobs = client.get("/api/jobs").json()
+    assert any(job["cron"] == "0 7 * * *" for job in jobs)
+    assert any(job["type"] == "alert_check" and job["cron"] == "0 * * * *" for job in jobs)
+
+    response = client.post(
+        "/api/agent/chat",
         json={"message": "不良贷款率是多少？", "datasource_id": datasource_id},
     )
     assert response.status_code == 200, response.text

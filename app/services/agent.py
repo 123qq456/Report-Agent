@@ -11,6 +11,7 @@ from app.models import (
     AlertEvent,
     AlertRule,
     DataSource,
+    Job,
     Metric,
     NotificationChannel,
     Report,
@@ -20,6 +21,7 @@ from app.services.alerts import evaluate_rules, threshold_desc
 from app.services.connectors import execute_readonly
 from app.services.metrics import compute_metric
 from app.services.reports import generate_snapshot
+from app.services.scheduler import reload_jobs
 from app.utils import default_biz_date, json_dumps, json_loads, valid_date
 
 _METRIC_ALIASES = {
@@ -265,6 +267,212 @@ def _alert_check_answer(
     }
 
 
+_WEEKDAY_CRON = {
+    "一": "mon", "二": "tue", "三": "wed", "四": "thu", "五": "fri", "六": "sat",
+    "日": "sun", "天": "sun",
+}
+_JOB_TYPE_TEXT = {
+    "report": "生成报表",
+    "alert_check": "告警巡检",
+    "metadata_sync": "同步表结构",
+}
+
+
+def _parse_schedule(message: str) -> dict | None:
+    if "每小时" in message or "每隔一小时" in message:
+        return {"kind": "hourly", "cron": "0 * * * *", "text": "每小时"}
+
+    hour = None
+    minute = 0
+    clock = re.search(r"(\d{1,2})\s*[:：]\s*(\d{1,2})", message)
+    if clock:
+        hour, minute = int(clock.group(1)), int(clock.group(2))
+    else:
+        clock = re.search(r"(\d{1,2})\s*点\s*(\d{1,2})?", message)
+        if clock:
+            hour = int(clock.group(1))
+            minute = int(clock.group(2)) if clock.group(2) else 0
+    if hour is not None:
+        if any(word in message for word in ("下午", "晚上", "傍晚")) and hour < 12:
+            hour += 12
+        if "中午" in message and hour < 11:
+            hour += 12
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            return None
+    if hour is None:
+        hour = 8
+
+    weekday = re.search(r"(?:周|星期|礼拜)([一二三四五六日天])", message)
+    if weekday:
+        day = _WEEKDAY_CRON[weekday.group(1)]
+        return {
+            "kind": "weekly",
+            "cron": f"{minute} {hour} * * {day}",
+            "text": f"每周{weekday.group(1)}{hour:02d}:{minute:02d}",
+        }
+
+    if "每月" in message:
+        day_match = re.search(r"每月\s*(\d{1,2})\s*[号日]", message)
+        day = int(day_match.group(1)) if day_match else 1
+        if not 1 <= day <= 31:
+            return None
+        return {
+            "kind": "monthly",
+            "cron": f"{minute} {hour} {day} * *",
+            "text": f"每月{day}日{hour:02d}:{minute:02d}",
+        }
+
+    return {
+        "kind": "daily",
+        "cron": f"{minute} {hour} * * *",
+        "text": f"每日{hour:02d}:{minute:02d}",
+    }
+
+
+def _create_job_answer(db, message: str, datasource_id: int | None) -> dict | None:
+    schedule_words = ("每天", "每日", "每周", "每月", "每小时", "每隔一小时", "定时", "计划任务")
+    if not any(word in message for word in schedule_words):
+        return None
+    has_action_hint = any(
+        word in message for word in ("报表", "报告", "告警", "预警", "同步", "任务")
+    )
+    is_question = any(
+        word in message
+        for word in ("吗", "么", "怎么", "如何", "为什么", "哪些", "多少", "几点", "是否")
+    ) or message.rstrip().endswith(("？", "?"))
+    if is_question and has_action_hint:
+        return {
+            "intent": "help",
+            "answer": (
+                "定时任务需要陈述式指令，例如：每天早上 8 点生成风控日报、"
+                "每小时执行告警巡检、每天 9 点同步表结构。"
+            ),
+            "data": None,
+            "sources": [],
+        }
+
+    reports = db.execute(select(Report)).scalars().all()
+    named_report = next((item for item in reports if item.name in message), None)
+    job_type = None
+    target_id = None
+    action_text = ""
+
+    if named_report is not None or "报表" in message or "报告" in message:
+        if named_report is None and len(reports) > 1:
+            names = "、".join(report.name for report in reports)
+            return {
+                "intent": "help",
+                "answer": f"检测到多个报表，请指明要定时生成哪一个：{names}。",
+                "data": None,
+                "sources": [],
+            }
+        if named_report is None:
+            named_report = reports[0] if reports else None
+        if named_report is None:
+            return {
+                "intent": "help",
+                "answer": "还没有配置报表，请先在「报表」页创建后再安排定时任务。",
+                "data": None,
+                "sources": [],
+            }
+        job_type = "report"
+        target_id = named_report.id
+        action_text = f"生成{named_report.name}"
+    elif ("告警" in message or "预警" in message) and any(
+        word in message for word in ("检查", "巡检", "跑", "执行")
+    ):
+        job_type = "alert_check"
+        action_text = "执行告警巡检"
+    elif "同步" in message and any(
+        word in message for word in ("元数据", "表结构", "表信息", "库表")
+    ):
+        if datasource_id is None:
+            return {
+                "intent": "help",
+                "answer": "同步表结构的定时任务需要先选择数据库，请开启新会话选择数据源后再试。",
+                "data": None,
+                "sources": [],
+            }
+        job_type = "metadata_sync"
+        target_id = datasource_id
+        action_text = "同步表结构"
+
+    if job_type is None:
+        return None
+
+    schedule = _parse_schedule(message)
+    if schedule is None:
+        return {
+            "intent": "help",
+            "answer": (
+                "没能识别执行时间，请这样描述：每天 8 点、每周一 9 点、"
+                "每月 1 日 8 点或每小时。"
+            ),
+            "data": None,
+            "sources": [],
+        }
+
+    existing = db.execute(
+        select(Job).where(
+            Job.type == job_type,
+            Job.cron == schedule["cron"],
+            Job.target_id == target_id,
+        )
+    ).scalars().first()
+    if existing is not None:
+        return {
+            "intent": "job",
+            "answer": (
+                f"已存在相同计划的定时任务「{existing.name}」(#{existing.id})，"
+                f"Cron {existing.cron}，未重复创建。你可以在「定时任务」页立即执行。"
+            ),
+            "data": None,
+            "sources": [{"type": "job", "job_id": existing.id, "reused": True}],
+        }
+
+    base_name = f"{schedule['text']}{action_text}"
+    name = base_name
+    suffix = 2
+    while (
+        db.execute(select(Job).where(Job.name == name)).scalar_one_or_none()
+        is not None
+    ):
+        name = f"{base_name}（{suffix}）"
+        suffix += 1
+
+    job = Job(
+        name=name,
+        type=job_type,
+        cron=schedule["cron"],
+        target_id=target_id,
+        enabled=True,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    try:
+        reload_jobs(db)
+    except Exception:  # noqa: BLE001
+        pass
+
+    return {
+        "intent": "job",
+        "answer": (
+            f"已创建定时任务「{job.name}」(#{job.id})，Cron 表达式 {job.cron}，已启用。\n"
+            f"执行动作：{action_text}；时区：{settings.timezone}。\n"
+            "你可以在「定时任务」页查看记录或立即执行一次。"
+        ),
+        "data": {
+            "columns": ["任务", "类型", "Cron", "状态"],
+            "rows": [
+                [job.name, _JOB_TYPE_TEXT.get(job.type, job.type), job.cron, "已启用"]
+            ],
+            "truncated": False,
+        },
+        "sources": [{"type": "job", "job_id": job.id, "cron": job.cron}],
+    }
+
+
 _OP_WORDS = {
     "ge": ("不低于", "不少于", "达到"),
     "le": ("不高于", "不超过"),
@@ -421,7 +629,8 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         "3. 生成报表，例如：生成风控日报\n"
         "4. 告警：最近有哪些告警？/ 执行告警巡检 / 配置规则，例如：不良率超过 10% 就告警\n"
         "5. 查看数据表：有哪些表？/ 查看借据表前 10 行（只读）\n"
-        "6. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
+        "6. 配置定时任务：每天 8 点生成风控日报 / 每小时执行告警巡检\n"
+        "7. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n\n"
         f"当前指标：{names}"
     )
 
@@ -711,6 +920,10 @@ def chat(
                 "sources": [],
             }
     resolve_date = parse_biz_date(message, biz_date)
+
+    job_result = _create_job_answer(db, message, datasource_id)
+    if job_result is not None:
+        return job_result
 
     reports = db.execute(select(Report)).scalars().all()
     named_report = next((item for item in reports if item.name in message), None)
