@@ -256,3 +256,40 @@ def test_parse_biz_date_compact():
     assert parse_biz_date("截止到20261209，不良率是多少") == "2026-12-09"
     assert parse_biz_date("截至2026-12-03的数据") == "2026-12-03"
     assert parse_biz_date("今天") == date.today().isoformat()
+
+
+def test_needs_llm_date(monkeypatch):
+    from app.services import agent
+
+    assert agent._needs_llm_date("截止到上季度末的不良率") is False
+    monkeypatch.setattr(agent.settings, "llm_base_url", "http://mock")
+    assert agent._needs_llm_date("截止到上季度末的不良率") is True
+    assert agent._needs_llm_date("去年底的不良率") is True
+    assert agent._needs_llm_date("截止到20261209的不良率") is False
+    assert agent._needs_llm_date("昨天的不良率") is False
+    assert agent._needs_llm_date("不良率是多少") is False
+    assert agent._needs_llm_date("上季度末不良率", explicit="2026-12-03") is False
+
+
+def test_llm_biz_date_validation(monkeypatch):
+    from app.services import agent
+
+    class _Resp:
+        def __init__(self, content):
+            self._content = content
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": self._content}}]}
+
+    monkeypatch.setattr(agent.settings, "llm_base_url", "http://mock")
+    monkeypatch.setattr(
+        agent.httpx, "post", lambda *args, **kwargs: _Resp('{"biz_date": "2026-09-30"}')
+    )
+    assert agent._llm_biz_date("截止到上季度末") == "2026-09-30"
+    monkeypatch.setattr(
+        agent.httpx, "post", lambda *args, **kwargs: _Resp('{"biz_date": "2026-13-40"}')
+    )
+    assert agent._llm_biz_date("截止到上季度末") is None

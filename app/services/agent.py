@@ -1884,6 +1884,80 @@ def _route_confidence(spec: dict) -> float:
         return 0.0
 
 
+_DATE_CLUES = (
+    "截止",
+    "截至",
+    "为止",
+    "之前",
+    "以前",
+    "底",
+    "初",
+    "末",
+    "季",
+    "去年",
+    "前年",
+    "上上",
+    "前天",
+    "本周",
+    "上周",
+    "上个月",
+)
+
+
+def _needs_llm_date(message: str, explicit: str | None = None) -> bool:
+    if explicit or not settings.llm_base_url:
+        return False
+    if extract_date(message):
+        return False
+    if any(word in message for word in ("今天", "昨天", "上月")):
+        return False
+    return any(word in message for word in _DATE_CLUES)
+
+
+def _llm_biz_date(message: str) -> str | None:
+    system = (
+        "你是日期归一化助手。根据今天的日期，把用户问题里的中文时间表达"
+        "解析为用户想查询数据截至的业务日期。\n"
+        "理解“上季度末、去年底、上上个月、上周五、前天、月初”等相对表达；"
+        "没有时间表达时 biz_date 留空。\n"
+        '只输出 JSON：{"biz_date": "YYYY-MM-DD 或空串"}'
+    )
+    headers = {"Content-Type": "application/json"}
+    if settings.llm_api_key:
+        headers["Authorization"] = f"Bearer {settings.llm_api_key}"
+    try:
+        response = httpx.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers=headers,
+            json={
+                "model": settings.llm_model,
+                "temperature": 0,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {
+                        "role": "user",
+                        "content": f"今天：{date.today().isoformat()}\n问题：{message}",
+                    },
+                ],
+            },
+            timeout=min(settings.llm_timeout, 20),
+            trust_env=False,
+        )
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"]["content"] or ""
+        payload = _parse_llm_json(content)
+    except Exception:  # noqa: BLE001
+        return None
+    value = str(payload.get("biz_date") or "").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return None
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
 def _llm_route_spec(
     db,
     message: str,
@@ -3042,6 +3116,9 @@ def chat(
                 "sources": [],
             }
     resolve_date = parse_biz_date(message, biz_date)
+    llm_date = _llm_biz_date(message) if _needs_llm_date(message, biz_date) else None
+    if llm_date:
+        resolve_date = llm_date
 
     rule_manage_result = _alert_rule_manage_answer(db, message, datasource_id)
     if rule_manage_result is not None:
@@ -3148,7 +3225,7 @@ def chat(
             return _period_curve_answer(
                 db,
                 curve_metric,
-                _period_compare_anchor(message, biz_date),
+                _period_compare_anchor(message, biz_date or llm_date),
                 _curve_months(message),
             )
 
@@ -3165,7 +3242,7 @@ def chat(
             return _period_compare_answer(
                 db,
                 period_metric,
-                _period_compare_anchor(message, biz_date),
+                _period_compare_anchor(message, biz_date or llm_date),
                 message,
             )
 

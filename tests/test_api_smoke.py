@@ -643,3 +643,32 @@ def test_unmatched_without_llm_returns_help():
     )
     assert response.status_code == 200, response.text
     assert response.json()["intent"] == "help"
+
+
+def test_llm_fuzzy_date(monkeypatch):
+    from app.config import settings as app_settings
+    from app.services import agent
+    from app.utils import default_biz_date
+
+    sources = client.get("/api/datasources").json()
+    datasource_id = next(
+        source["id"] for source in sources if source["name"] == "测试风控库"
+    )
+    monkeypatch.setattr(app_settings, "llm_base_url", "http://mock.local")
+
+    monkeypatch.setattr(agent, "_llm_biz_date", lambda message: "2026-09-30")
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "截止到上季度末的不良率是多少", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    fuzzy = response.json()
+    assert fuzzy["intent"] == "metric"
+    assert "2026-09-30" in fuzzy["answer"]
+
+    monkeypatch.setattr(agent, "_llm_biz_date", lambda message: None)
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "截止到上季度末的不良率是多少", "datasource_id": datasource_id},
+    )
+    assert f"数据日期 {default_biz_date()}" in response.json()["answer"]
