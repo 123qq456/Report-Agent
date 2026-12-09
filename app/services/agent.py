@@ -36,6 +36,7 @@ _METRIC_ALIASES = {
     "不良贷款": "不良贷款率",
     "坏账率": "不良贷款率",
     "坏账": "不良贷款率",
+    "违约率": "不良贷款率",
     "逾期率": "M1逾期率",
     "不良余额": "不良贷款余额",
     "客户数": "在贷客户数",
@@ -45,6 +46,23 @@ _METRIC_ALIASES = {
     "户均": "户均借据金额",
     "平均借据": "户均借据金额",
 }
+
+_METRIC_NORMALIZATIONS = (
+    ("百分比", "率"),
+    ("比例", "率"),
+    ("比率", "率"),
+    ("占比", "率"),
+    ("平均每笔", "户均"),
+    ("平均每户", "户均"),
+    ("笔均", "户均"),
+)
+
+
+def _normalize_metric_text(text: str) -> str:
+    normalized = (text or "").replace(" ", "").replace("的", "")
+    for source, target in _METRIC_NORMALIZATIONS:
+        normalized = normalized.replace(source, target)
+    return normalized
 
 
 _DATE_PATTERNS = (
@@ -85,26 +103,10 @@ def parse_biz_date(text: str, explicit: str | None = None) -> str:
     return default_biz_date()
 
 
-def find_metrics(
-    db, text: str, datasource_id: int | None = None
-) -> list[Metric]:
-    expanded = text or ""
-    for alias, full_name in _METRIC_ALIASES.items():
-        if alias == "不良贷款" and (
-            "不良贷款率" in expanded or "不良贷款余额" in expanded
-        ):
-            continue
-        if alias in expanded:
-            expanded = expanded + full_name
-    lowered = expanded.lower()
-    query = select(Metric)
-    if datasource_id is not None:
-        query = query.where(Metric.datasource_id == datasource_id)
-    metrics = db.execute(query).scalars().all()
+def _match_metrics(metrics: list[Metric], text: str) -> list[Metric]:
+    lowered = text.lower()
     matched = [
-        metric
-        for metric in metrics
-        if metric.name in expanded or metric.code.lower() in lowered
+        metric for metric in metrics if metric.name in text or metric.code.lower() in lowered
     ]
     matched.sort(key=lambda metric: len(metric.name), reverse=True)
     seen = set()
@@ -114,6 +116,27 @@ def find_metrics(
             seen.add(metric.id)
             result.append(metric)
     return result
+
+
+def find_metrics(
+    db, text: str, datasource_id: int | None = None
+) -> list[Metric]:
+    query = select(Metric)
+    if datasource_id is not None:
+        query = query.where(Metric.datasource_id == datasource_id)
+    metrics = db.execute(query).scalars().all()
+    expanded = _normalize_metric_text(text)
+    metric_names = {metric.name for metric in metrics}
+    for alias, full_name in _METRIC_ALIASES.items():
+        if alias in metric_names:
+            continue
+        if alias == "不良贷款" and (
+            "不良贷款率" in expanded or "不良贷款余额" in expanded
+        ):
+            continue
+        if alias in expanded:
+            expanded = expanded + full_name
+    return _match_metrics(metrics, expanded)
 
 
 def find_metric(db, text: str, datasource_id: int | None = None) -> Metric | None:
@@ -1269,9 +1292,13 @@ _BREAKDOWN_PATTERNS = (
     r"(排名|降序|升序|从高到低|从低到高|从多到少|从少到多)",
 )
 
+_AVG_METRIC_PATTERNS = r"平均(每笔|每户|单笔)|笔均|户均"
+
 
 def _wants_breakdown(message: str) -> bool:
     """分组/排序类分析问题应交给 NL2SQL，避免被单指标口径拦截。"""
+    if re.search(_AVG_METRIC_PATTERNS, message or ""):
+        return False
     return any(re.search(pattern, message) for pattern in _BREAKDOWN_PATTERNS)
 
 
@@ -2135,6 +2162,8 @@ def _llm_route_spec(
         + "\n".join(intent_lines)
         + "\n其他情况：用户想新建/修改/删除/启停配置，或执行生成报表、告警巡检、"
         "新建定时任务等操作时，intent 填 action；完全无法判断时 intent 填 unknown。\n"
+        "实体要求：metric/metrics 必须归一化到「可用指标」里的标准名称；"
+        "用户用口语、近义或错别字说法时，选语义最接近的标准指标名。\n"
         "输出要求：只输出一个 JSON 对象，不要 Markdown 代码块、不要解释。字段：\n"
         '{"intent": "意图名或 action/unknown", "confidence": 0 到 1 的小数, '
         '"metric": "单个指标名或空串", "metrics": ["需要对比的指标名"], '

@@ -258,6 +258,42 @@ def test_parse_biz_date_compact():
     assert parse_biz_date("今天") == date.today().isoformat()
 
 
+def test_normalize_metric_text():
+    from app.services.agent import _normalize_metric_text
+
+    assert _normalize_metric_text("不良贷款比例是多少") == "不良贷款率是多少"
+    assert _normalize_metric_text("逾期的比率") == "逾期率"
+    assert _normalize_metric_text("平均每笔借据金额") == "户均借据金额"
+    assert _normalize_metric_text("笔均金额") == "户均金额"
+    assert _normalize_metric_text("不良占比") == "不良率"
+
+
+def test_match_metrics_fuzzy_names():
+    from app.models import Metric
+    from app.services.agent import _match_metrics, _normalize_metric_text
+
+    metrics = [
+        Metric(id=1, name="不良贷款率", code="NPL_RATE"),
+        Metric(id=2, name="M1逾期率", code="M1_OD_RATE"),
+        Metric(id=3, name="户均借据金额", code="AVG_LOAN_AMT"),
+    ]
+    matched = _match_metrics(metrics, _normalize_metric_text("不良贷款比例是多少"))
+    assert [metric.name for metric in matched] == ["不良贷款率"]
+    matched = _match_metrics(metrics, _normalize_metric_text("平均每笔借据金额多少"))
+    assert [metric.name for metric in matched] == ["户均借据金额"]
+    matched = _match_metrics(metrics, _normalize_metric_text("对比不良率和逾期率"))
+    assert matched == []
+
+
+def test_breakdown_skips_avg_metric_phrases():
+    from app.services.agent import _wants_breakdown
+
+    assert _wants_breakdown("平均每笔借据金额是多少") is False
+    assert _wants_breakdown("户均借据金额多少") is False
+    assert _wants_breakdown("按城市统计客户数量") is True
+    assert _wants_breakdown("每个城市平均金额是多少") is True
+
+
 def test_needs_llm_date(monkeypatch):
     from app.services import agent
 

@@ -400,6 +400,24 @@ def test_end_to_end(tmp_path):
 
     response = client.post(
         "/api/agent/chat",
+        json={"message": "不良贷款比例是多少？", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    fuzzy_answer = response.json()
+    assert fuzzy_answer["intent"] == "metric"
+    assert "不良贷款率" in fuzzy_answer["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "逾期比例是多少？", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    fuzzy_answer = response.json()
+    assert fuzzy_answer["intent"] == "metric"
+    assert "M1逾期率" in fuzzy_answer["answer"]
+
+    response = client.post(
+        "/api/agent/chat",
         json={"message": "不良贷款率环比", "datasource_id": datasource_id},
     )
     assert response.status_code == 200, response.text
