@@ -47,12 +47,34 @@ _METRIC_ALIASES = {
 }
 
 
+_DATE_PATTERNS = (
+    r"(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)",
+    r"(?<!\d)(\d{4})/(\d{1,2})/(\d{1,2})(?!\d)",
+    r"(?<!\d)(\d{4})\.(\d{1,2})\.(\d{1,2})(?!\d)",
+    r"(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)",
+)
+
+
+def extract_date(text: str) -> str | None:
+    for pattern in _DATE_PATTERNS:
+        matched = re.search(pattern, text or "")
+        if not matched:
+            continue
+        try:
+            return date(
+                int(matched.group(1)), int(matched.group(2)), int(matched.group(3))
+            ).isoformat()
+        except ValueError:
+            continue
+    return None
+
+
 def parse_biz_date(text: str, explicit: str | None = None) -> str:
     if explicit:
         return valid_date(explicit)
-    matched = re.search(r"\d{4}-\d{2}-\d{2}", text or "")
-    if matched:
-        return valid_date(matched.group(0))
+    found = extract_date(text)
+    if found:
+        return found
     today = date.today()
     if "昨天" in text:
         return (today - timedelta(days=1)).isoformat()
@@ -869,9 +891,9 @@ def _period_compare_anchor(message: str, explicit: str | None = None) -> str:
     """环比/同比的基准期默认取最新业务日，不因“上月”等词整体漂移。"""
     if explicit:
         return valid_date(explicit)
-    matched = re.search(r"\d{4}-\d{2}-\d{2}", message or "")
-    if matched:
-        return valid_date(matched.group(0))
+    found = extract_date(message)
+    if found:
+        return found
     if "今天" in message:
         return date.today().isoformat()
     if "昨天" in message:

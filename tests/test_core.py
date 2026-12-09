@@ -234,3 +234,25 @@ def test_route_trend_days_prefers_spec_period():
 
     assert _route_trend_days({"period": "3个月"}, "坏账率这三个月的走势") == 30
     assert _route_trend_days({"period": "7天"}, "近几天如何") == 7
+
+
+def test_extract_date_formats():
+    from app.services.agent import extract_date
+
+    assert extract_date("截止到20261209，不良率是多少") == "2026-12-09"
+    assert extract_date("截至 2026/12/7 的数据") == "2026-12-07"
+    assert extract_date("2026.12.06 的数据") == "2026-12-06"
+    assert extract_date("2026-12-3") == "2026-12-03"
+    assert extract_date("20261332") is None
+    assert extract_date("单号20261209123") is None
+    assert extract_date("没有日期") is None
+
+
+def test_parse_biz_date_compact():
+    from datetime import date
+
+    from app.services.agent import parse_biz_date
+
+    assert parse_biz_date("截止到20261209，不良率是多少") == "2026-12-09"
+    assert parse_biz_date("截至2026-12-03的数据") == "2026-12-03"
+    assert parse_biz_date("今天") == date.today().isoformat()
