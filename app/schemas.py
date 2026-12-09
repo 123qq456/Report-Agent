@@ -166,4 +166,14 @@ class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     biz_date: str | None = None
     datasource_id: int | None = None
+    session_id: int | None = None
     history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+
+
+class ChatSessionIn(BaseModel):
+    title: str | None = Field(default=None, max_length=100)
+    datasource_id: int | None = None
+
+
+class ChatSessionPatch(BaseModel):
+    title: str = Field(min_length=1, max_length=100)

@@ -402,6 +402,43 @@ details pre { margin-top: 8px; }
 .session-chip::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #10b981; }
 .new-session { padding: 5px 10px; border-radius: 8px; font-size: 11.5px; color: #405267; background: #f8fafd; }
 .new-session:hover { border-color: #b8c6db; background: #fff; }
+.agent-shell { display: flex; gap: 16px; width: min(1320px, 100%); margin: 0 auto; align-items: stretch; }
+.session-sidebar {
+  flex: 0 0 228px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 116px);
+  min-height: 600px;
+  background: rgba(255, 255, 255, .9);
+  border: 1px solid rgba(226, 232, 240, .95);
+  border-radius: 20px;
+  overflow: hidden;
+  box-shadow: 0 18px 50px rgba(15, 27, 45, .08);
+}
+.session-sidebar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 14px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(255, 255, 255, .76);
+}
+.session-sidebar-head strong { font-size: 12px; letter-spacing: .4px; color: #405267; }
+.session-sidebar-head .new-session { padding: 4px 8px; }
+.session-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.session-empty { padding: 26px 12px; text-align: center; color: #94a3b8; font-size: 12px; line-height: 1.7; }
+.session-item { padding: 9px 10px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; }
+.session-item:hover { background: #f4f7fb; }
+.session-item.active { background: #eef4ff; border-color: #c9dbff; }
+.session-item .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.session-item .name { font-size: 12.5px; font-weight: 600; color: #1f2b3d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-item .acts { display: flex; gap: 2px; opacity: 0; transition: opacity .15s; }
+.session-item:hover .acts, .session-item.active .acts { opacity: 1; }
+.session-item .acts button { border: 0; background: transparent; padding: 0 2px; font-size: 12px; color: #94a3b8; cursor: pointer; line-height: 1; }
+.session-item .acts button:hover { color: #2563eb; }
+.session-item .meta { margin-top: 3px; font-size: 10.5px; color: #94a3b8; }
+.agent-shell .copilot { flex: 1; min-width: 0; width: auto; height: calc(100vh - 116px); margin: 0; }
 .chat-log {
   flex: 1;
   min-height: 0;
@@ -557,6 +594,11 @@ details pre { margin-top: 8px; }
   .grid.two { grid-template-columns: 1fr; }
   .quickstart { grid-template-columns: 1fr 1fr; }
   .copilot { height: auto; min-height: calc(100vh - 270px); }
+  .agent-shell { flex-direction: column; }
+  .session-sidebar { flex: 0 0 auto; height: auto; min-height: 0; max-height: 180px; }
+  .session-list { flex-direction: row; overflow-x: auto; overflow-y: hidden; }
+  .session-item { flex: 0 0 190px; }
+  .agent-shell .copilot { height: auto; min-height: calc(100vh - 270px); }
   .chat-log { max-height: 58vh; }
   .welcome h1 { font-size: 25px; }
   .capability-grid { grid-template-columns: 1fr; }
@@ -867,7 +909,17 @@ details pre { margin-top: 8px; }
   </section>
 
   <section class="tab active" id="tab-agent">
-    <div class="copilot">
+    <div class="agent-shell">
+      <aside class="session-sidebar">
+        <div class="session-sidebar-head">
+          <strong>会话</strong>
+          <button class="new-session" type="button" onclick="newChatSession()">＋ 新会话</button>
+        </div>
+        <div class="session-list" id="sessionList">
+          <div class="session-empty">正在加载会话...</div>
+        </div>
+      </aside>
+      <div class="copilot">
       <div class="copilot-head">
         <div class="copilot-title">
           <span class="orb"></span>
@@ -938,6 +990,7 @@ details pre { margin-top: 8px; }
         </div>
         <div class="composer-hint"><span>Enter 发送</span><span>·</span><span>指标 / 趋势 / 环比 / 曲线 / 口径 / 报表 / 告警 / 任务 / 数据 / 系统</span></div>
       </form>
+      </div>
     </div>
   </section>
 </main>
@@ -945,7 +998,7 @@ details pre { margin-top: 8px; }
 <div class="toast" id="toast"></div>
 
 <script>
-const state = { datasources: [], metrics: [], reports: [], channels: [], currentDs: null, chatDatasourceId: null, chatHistory: [] };
+const state = { datasources: [], metrics: [], reports: [], channels: [], currentDs: null, chatDatasourceId: null, chatHistory: [], chatSessions: [], chatSessionId: null, chatEpoch: 0 };
 const INTENT_LABELS = {
   metric: "指标查询",
   metric_list: "指标列表",
@@ -1213,11 +1266,16 @@ function switchTab(name) {
   const loaders = {
     overview: loadOverview, datasources: loadDatasources, metrics: loadMetrics,
     reports: loadReports, jobs: loadJobs, alerts: loadAlerts,
-    channels: loadChannels, agent: checkHealth
+    channels: loadChannels, agent: loadAgentTab
   };
   if (loaders[name]) {
     loaders[name]().catch((err) => toast(err.message, false));
   }
+}
+
+async function loadAgentTab() {
+  await checkHealth();
+  try { await loadChatSessions(); } catch (err) {}
 }
 
 async function checkHealth() {
@@ -1814,6 +1872,119 @@ function clearChatMessages() {
   document.querySelectorAll("#chatLog .msg").forEach((node) => node.remove());
   state.chatHistory = [];
   $("#chatLog").scrollTop = 0;
+  toggleChatWelcome();
+}
+
+function toggleChatWelcome() {
+  const welcome = document.querySelector("#chatLog .welcome");
+  if (!welcome) return;
+  welcome.style.display = document.querySelectorAll("#chatLog .msg").length ? "none" : "";
+}
+
+function fmtSessionTime(value) {
+  if (!value) return "";
+  const time = new Date(value);
+  if (Number.isNaN(time.getTime())) return value;
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(time.getMonth() + 1)}-${pad(time.getDate())} ${pad(time.getHours())}:${pad(time.getMinutes())}`;
+}
+
+function renderSessionList() {
+  const list = $("#sessionList");
+  if (!list) return;
+  if (!state.chatSessions.length) {
+    list.innerHTML = `<div class="session-empty">还没有会话<br>点上方「＋ 新会话」开始</div>`;
+    return;
+  }
+  list.innerHTML = state.chatSessions.map((session) => `
+    <div class="session-item ${session.id === state.chatSessionId ? "active" : ""}" onclick="openChatSession(${session.id})">
+      <div class="row">
+        <span class="name">${esc(session.title || "新会话")}</span>
+        <span class="acts">
+          <button type="button" title="重命名" onclick="event.stopPropagation(); renameChatSession(${session.id})">✎</button>
+          <button type="button" title="删除" onclick="event.stopPropagation(); deleteChatSession(${session.id})">×</button>
+        </span>
+      </div>
+      <div class="meta">${session.message_count} 条消息 · ${esc(fmtSessionTime(session.updated_at))}</div>
+    </div>`).join("");
+}
+
+async function loadChatSessions() {
+  state.chatSessions = await api("/api/agent/sessions");
+  renderSessionList();
+}
+
+async function initChatSessions() {
+  try {
+    await loadChatSessions();
+    if (state.chatSessions.length) await openChatSession(state.chatSessions[0].id);
+  } catch (err) {}
+}
+
+async function openChatSession(id) {
+  state.chatEpoch += 1;
+  try {
+    const session = state.chatSessions.find((item) => item.id === id);
+    const messages = await api(`/api/agent/sessions/${id}/messages`);
+    state.chatSessionId = id;
+    const ds = session && session.datasource_id
+      ? state.datasources.find((item) => item.id === session.datasource_id)
+      : null;
+    state.chatDatasourceId = ds ? ds.id : null;
+    const chip = $("#sessionDb");
+    if (ds) {
+      chip.hidden = false;
+      chip.textContent = ds.name;
+      $("#sessionGate").classList.add("hidden");
+      $("#chatInput").disabled = false;
+      $("#chatSend").disabled = false;
+    } else {
+      chip.hidden = true;
+      chip.textContent = "";
+      refreshSessionOptions();
+      $("#sessionGate").classList.remove("hidden");
+      $("#chatInput").disabled = true;
+      $("#chatSend").disabled = true;
+    }
+    clearChatMessages();
+    messages.forEach((item) => {
+      if (item.role === "user") {
+        addChatMessage("user", esc(item.content));
+      } else if (item.response) {
+        addChatMessage("assistant", chatResultHtml(item.response));
+      } else {
+        addChatMessage("assistant", esc(item.content).replace(/\n/g, "<br>"));
+      }
+      state.chatHistory.push({ role: item.role, content: item.content });
+    });
+    state.chatHistory = state.chatHistory.slice(-10);
+    renderSessionList();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function deleteChatSession(id) {
+  if (!confirm("确认删除该会话及其全部消息？")) return;
+  try {
+    await api(`/api/agent/sessions/${id}`, { method: "DELETE" });
+    if (state.chatSessionId === id) newChatSession();
+    await loadChatSessions();
+    toast("会话已删除");
+  } catch (err) { toast(err.message, false); }
+}
+
+async function renameChatSession(id) {
+  const session = state.chatSessions.find((item) => item.id === id);
+  const next = prompt("重命名会话", session ? session.title : "");
+  if (next === null) return;
+  const title = next.trim();
+  if (!title) return;
+  try {
+    await api(`/api/agent/sessions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title })
+    });
+    await loadChatSessions();
+  } catch (err) { toast(err.message, false); }
 }
 
 function refreshSessionOptions() {
@@ -1850,6 +2021,8 @@ function refreshSessionOptions() {
 }
 
 function newChatSession() {
+  state.chatEpoch += 1;
+  state.chatSessionId = null;
   state.chatDatasourceId = null;
   const chip = $("#sessionDb");
   if (chip) {
@@ -1862,6 +2035,7 @@ function newChatSession() {
   $("#chatSend").disabled = true;
   clearChatMessages();
   refreshSessionOptions();
+  renderSessionList();
   const select = $("#sessionDs");
   if (select) {
     select.value = state.datasources.length === 1 ? String(state.datasources[0].id) : "";
@@ -1869,7 +2043,7 @@ function newChatSession() {
   }
 }
 
-function beginChatSession(event) {
+async function beginChatSession(event) {
   event.preventDefault();
   const select = $("#sessionDs");
   const ds = state.datasources.find((item) => String(item.id) === (select ? select.value : ""));
@@ -1877,18 +2051,27 @@ function beginChatSession(event) {
     toast("请先选择数据库，再开始会话", false);
     return;
   }
-  state.chatDatasourceId = ds.id;
-  const chip = $("#sessionDb");
-  if (chip) {
-    chip.hidden = false;
-    chip.textContent = ds.name;
-  }
-  $("#sessionGate").classList.add("hidden");
-  $("#chatInput").disabled = false;
-  $("#chatSend").disabled = false;
-  clearChatMessages();
-  $("#chatInput").focus();
-  toast(`已进入「${ds.name}」会话`);
+  try {
+    const session = await api("/api/agent/sessions", {
+      method: "POST",
+      body: JSON.stringify({ datasource_id: ds.id })
+    });
+    state.chatEpoch += 1;
+    state.chatSessionId = session.id;
+    state.chatDatasourceId = ds.id;
+    const chip = $("#sessionDb");
+    if (chip) {
+      chip.hidden = false;
+      chip.textContent = ds.name;
+    }
+    $("#sessionGate").classList.add("hidden");
+    $("#chatInput").disabled = false;
+    $("#chatSend").disabled = false;
+    clearChatMessages();
+    $("#chatInput").focus();
+    await loadChatSessions();
+    toast(`已开启「${ds.name}」会话`);
+  } catch (err) { toast(err.message, false); }
 }
 
 function addChatMessage(role, html) {
@@ -1897,6 +2080,22 @@ function addChatMessage(role, html) {
   wrap.innerHTML = html;
   $("#chatLog").appendChild(wrap);
   $("#chatLog").scrollTop = $("#chatLog").scrollHeight;
+  toggleChatWelcome();
+}
+
+function chatResultHtml(result) {
+  const intentLabel = INTENT_LABELS[result.intent] || result.intent || "";
+  let html = `<div class="msg-title">智能体 · ${esc(intentLabel)}</div><div>${esc(result.answer || "").replace(/\n/g, "<br>")}</div>`;
+  if (result.data && result.data.chart) {
+    html += renderChart(result.data.chart);
+  }
+  if (result.data && result.data.columns && result.data.columns.length) {
+    html += renderTable(result.data.columns, result.data.rows);
+  }
+  if (result.sources && result.sources.length) {
+    html += `<details><summary>数据来源与口径</summary><pre>${esc(JSON.stringify(result.sources, null, 2))}</pre></details>`;
+  }
+  return html;
 }
 
 async function sendChat(message) {
@@ -1908,31 +2107,25 @@ async function sendChat(message) {
   }
   addChatMessage("user", esc(message));
   $("#chatInput").value = "";
-  const history = state.chatHistory.slice(-10);
+  const epoch = state.chatEpoch;
+  const body = { message, datasource_id: state.chatDatasourceId };
+  if (state.chatSessionId) {
+    body.session_id = state.chatSessionId;
+  } else {
+    body.history = state.chatHistory.slice(-10);
+  }
   try {
     const result = await api("/api/agent/chat", {
       method: "POST",
-      body: JSON.stringify({
-        message,
-        datasource_id: state.chatDatasourceId,
-        history
-      })
+      body: JSON.stringify(body)
     });
-    const intentLabel = INTENT_LABELS[result.intent] || result.intent || "";
-    let html = `<div class="msg-title">智能体 · ${esc(intentLabel)}</div><div>${esc(result.answer).replace(/\n/g, "<br>")}</div>`;
-    if (result.data && result.data.chart) {
-      html += renderChart(result.data.chart);
-    }
-    if (result.data && result.data.columns && result.data.columns.length) {
-      html += renderTable(result.data.columns, result.data.rows);
-    }
-    if (result.sources && result.sources.length) {
-      html += `<details><summary>数据来源与口径</summary><pre>${esc(JSON.stringify(result.sources, null, 2))}</pre></details>`;
-    }
-    addChatMessage("assistant", html);
+    if (state.chatEpoch !== epoch) return;
+    if (result.session && !state.chatSessionId) state.chatSessionId = result.session.id;
+    addChatMessage("assistant", chatResultHtml(result));
     state.chatHistory.push({ role: "user", content: message });
     state.chatHistory.push({ role: "assistant", content: result.answer || "" });
     state.chatHistory = state.chatHistory.slice(-10);
+    await loadChatSessions();
   } catch (err) {
     addChatMessage("assistant", `<span class="err">${esc(err.message)}</span>`);
   }
@@ -1966,7 +2159,7 @@ document.addEventListener("DOMContentLoaded", () => {
     button.addEventListener("click", () => switchTab(button.dataset.tab));
   });
   updateChannelExample();
-  loadAll();
+  loadAll().then(initChatSessions);
 });
 </script>
 </body>

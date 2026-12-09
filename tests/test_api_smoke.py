@@ -230,6 +230,74 @@ def test_end_to_end(tmp_path):
     assert len(followup_trend["data"]["rows"]) == 3
 
     response = client.post(
+        "/api/agent/sessions", json={"datasource_id": datasource_id}
+    )
+    assert response.status_code == 200, response.text
+    session_id = response.json()["id"]
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "不良贷款率是多少？", "session_id": session_id},
+    )
+    assert response.status_code == 200, response.text
+    first_turn = response.json()
+    assert first_turn["session"]["id"] == session_id
+    assert first_turn["session"]["title"] == "不良贷款率是多少？"
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "那昨天呢？", "session_id": session_id},
+    )
+    assert response.status_code == 200, response.text
+    followup_turn = response.json()
+    assert followup_turn["intent"] == "metric"
+    assert "不良贷款率" in followup_turn["answer"]
+
+    sessions = client.get("/api/agent/sessions").json()
+    listed = next(item for item in sessions if item["id"] == session_id)
+    assert listed["message_count"] == 4
+    assert listed["datasource_id"] == datasource_id
+
+    messages = client.get(f"/api/agent/sessions/{session_id}/messages").json()
+    assert [item["role"] for item in messages] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert messages[-1]["response"]["intent"] == "metric"
+
+    response = client.patch(
+        f"/api/agent/sessions/{session_id}", json={"title": "不良率排查"}
+    )
+    assert response.status_code == 200
+    assert response.json()["title"] == "不良率排查"
+
+    other = client.post(
+        "/api/agent/sessions", json={"datasource_id": datasource_id}
+    ).json()
+    assert client.get(f"/api/agent/sessions/{other['id']}/messages").json() == []
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "那昨天呢？", "session_id": other["id"]},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["intent"] == "help"
+
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "不良贷款率是多少？", "session_id": 999999},
+    )
+    assert response.status_code == 404
+
+    response = client.delete(f"/api/agent/sessions/{session_id}")
+    assert response.status_code == 200
+    assert client.get(f"/api/agent/sessions/{session_id}/messages").status_code == 404
+    assert all(
+        item["id"] != session_id for item in client.get("/api/agent/sessions").json()
+    )
+
+    response = client.post(
         "/api/agent/chat",
         json={"message": "当不良贷款率超过 50% 时告警", "datasource_id": datasource_id},
     )
