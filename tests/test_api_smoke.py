@@ -195,6 +195,17 @@ def test_end_to_end(tmp_path):
 
     response = client.post(
         "/api/agent/chat",
+        json={"message": "近3个月不良贷款率走势", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    monthly = response.json()
+    assert monthly["intent"] == "trend"
+    assert "近 3 个月" in monthly["answer"]
+    assert len(monthly["data"]["chart"]["points"]) >= 2
+    assert monthly["sources"][-1]["type"] == "metric_month_trend"
+
+    response = client.post(
+        "/api/agent/chat",
         json={
             "message": "对比不良贷款率和逾期率",
             "datasource_id": datasource_id,

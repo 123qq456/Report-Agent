@@ -293,3 +293,24 @@ def test_llm_biz_date_validation(monkeypatch):
         agent.httpx, "post", lambda *args, **kwargs: _Resp('{"biz_date": "2026-13-40"}')
     )
     assert agent._llm_biz_date("截止到上季度末") is None
+
+
+@pytest.mark.parametrize(
+    ("message", "months"),
+    [
+        ("近几个月不良率", 3),
+        ("最近这几个月的不良率", 3),
+        ("这三个月不良率走势", 3),
+        ("最近 3 个月走势", 3),
+        ("近半年不良率", 6),
+        ("近一年不良率", 12),
+        ("近一个月不良率", None),
+        ("最近 7 天趋势", None),
+        ("上半年不良率", None),
+        ("近两年不良率", None),
+    ],
+)
+def test_trend_months(message, months):
+    from app.services.agent import _trend_months
+
+    assert _trend_months(message) == months

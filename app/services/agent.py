@@ -817,7 +817,8 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         + "我可以帮你：\n"
         "1. 查询指标：昨天的不良贷款率是多少？\n"
         "2. 多轮追问：那昨天呢？/ 换成上月\n"
-        "3. 趋势与对比：不良率最近 7 天趋势 / 不良率环比 / 不良贷款率环比曲线 / 对比不良率和逾期率\n"
+        "3. 趋势与对比：不良率最近 7 天趋势 / 近几个月不良率走势 / 不良率环比 / "
+        "不良贷款率环比曲线 / 对比不良率和逾期率\n"
         "4. 指标与口径：有哪些指标？/ 不良贷款率的定义是什么？\n"
         "5. 报表：生成风控日报 / 把逾期率加到风控日报 / 有哪些报表 / 最近的生成记录\n"
         "6. 告警：最近有哪些告警？/ 未处置告警统计 / 执行告警巡检 / 确认最新告警\n"
@@ -949,6 +950,8 @@ def _curve_months(message: str, default: int = 7) -> int:
     matched = re.search(r"(\d{1,2})\s*个?月", message)
     if matched:
         return max(2, min(24, int(matched.group(1))))
+    if "几个月" in message:
+        return 3
     if "半年" in message:
         return 7
     if "一年" in message:
@@ -1212,7 +1215,27 @@ def _period_compare_answer(db, metric: Metric, biz_date: str, message: str) -> d
     }
 
 
+_TREND_MONTH_TOKENS = {"几": 3, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6}
+
+
+def _trend_months(message: str) -> int | None:
+    matched = re.search(
+        r"(?:最近|近|这)\s*(\d{1,2}|几|两|三|四|五|六)\s*个?\s*月", message or ""
+    )
+    if matched:
+        token = matched.group(1)
+        months = int(token) if token.isdigit() else _TREND_MONTH_TOKENS.get(token, 0)
+        return months if 2 <= months <= 24 else None
+    if re.search(r"(?:最近|近|这)\s*半年", message or ""):
+        return 6
+    if re.search(r"(?:最近|近|这)\s*一年", message or ""):
+        return 12
+    return None
+
+
 def _wants_trend(message: str) -> bool:
+    if _trend_months(message):
+        return True
     if any(word in message for word in ("趋势", "走势", "变化")):
         return True
     if re.search(r"(?:最近|近)\s*\d{1,2}\s*天", message):
@@ -1221,6 +1244,8 @@ def _wants_trend(message: str) -> bool:
         word in message
         for word in ("近一周", "近两周", "最近一周", "最近两周", "近一个月", "最近一个月")
     )
+
+
 def _trend_days(message: str) -> int:
     matched = re.search(r"(?:最近|近)\s*(\d{1,2})\s*天", message)
     month_matched = re.search(r"(?:最近|近)\s*(\d{1,2})\s*个?月", message)
@@ -1326,6 +1351,113 @@ def _trend_answer(db, metric: Metric, biz_date: str, days: int) -> dict:
                 "name": metric.name,
                 "days": days,
                 "sql": last_sql,
+            }
+        ],
+    }
+
+
+def _monthly_trend_answer(db, metric: Metric, anchor_date: str, months: int) -> dict:
+    points = _monthly_points(db, metric, anchor_date, months)
+    unit = metric.unit or ""
+    suffix = f" {unit}" if unit else ""
+    decimals = metric.decimals
+    is_rate = unit == "%"
+    fmt = lambda value: f"{value:,.{decimals}f}{suffix}"  # noqa: E731
+
+    if len(points) < 2:
+        return {
+            "intent": "trend",
+            "answer": (
+                f"{metric.name}按月历史快照不足（当前 {len(points)} 个数据点），"
+                "至少需要 2 个月才能看月度走势。可先执行 "
+                f"python scripts/seed_history.py --datasource <数据源名称> 回补，"
+                "或分别在每月查询一次指标后重试。"
+            ),
+            "data": None,
+            "sources": [
+                {
+                    "type": "metric_month_trend",
+                    "metric_id": metric.id,
+                    "name": metric.name,
+                    "points": [
+                        {"month": month, "value": value}
+                        for month, value in points
+                    ],
+                }
+            ],
+        }
+
+    rows = []
+    for index, (month, value) in enumerate(points):
+        if index == 0:
+            rows.append([month, fmt(value), "—", "—"])
+            continue
+        previous = points[index - 1][1]
+        diff = value - previous
+        pct = diff / abs(previous) * 100 if previous else None
+        diff_text = (
+            f"{diff:+,.{decimals}f}"
+            if is_rate
+            else f"{diff:+,.{decimals}f}{suffix}"
+        )
+        rows.append(
+            [
+                month,
+                fmt(value),
+                diff_text,
+                f"{pct:+.2f}%" if pct is not None else "—",
+            ]
+        )
+
+    first_month, first_value = points[0]
+    latest_month, latest_value = points[-1]
+    best = max(points, key=lambda item: item[1])
+    worst = min(points, key=lambda item: item[1])
+    total = latest_value - first_value
+    answer = (
+        f"{metric.name}近 {len(points)} 个月（{first_month} ~ {latest_month}）："
+        f"最新 {fmt(latest_value)}，"
+        f"最高 {fmt(best[1])}（{best[0]}），"
+        f"最低 {fmt(worst[1])}（{worst[0]}）。\n"
+        f"累计变化 {total:+,.{decimals}f}"
+        f"{' 个百分点' if is_rate else suffix}。"
+    )
+    if metric.direction != "none" and round(total, decimals) != 0:
+        improving = (
+            (metric.direction == "up_is_good" and total > 0)
+            or (metric.direction == "down_is_good" and total < 0)
+        )
+        answer += "风险方向：向好。" if improving else "风险方向：转弱，请关注。"
+    return {
+        "intent": "trend",
+        "answer": answer,
+        "data": {
+            "columns": [
+                "月份",
+                f"{metric.name}{suffix}",
+                "环比变化（百分点）" if is_rate else "环比变化",
+                "环比幅度",
+            ],
+            "rows": rows,
+            "truncated": False,
+            "chart": {
+                "type": "line",
+                "title": f"{metric.name} · 近 {len(points)} 个月",
+                "unit": unit,
+                "points": [
+                    {"label": month, "value": value} for month, value in points
+                ],
+            },
+        },
+        "sources": [
+            {
+                "type": "metric_month_trend",
+                "metric_id": metric.id,
+                "name": metric.name,
+                "months": len(points),
+                "points": [
+                    {"month": month, "value": value} for month, value in points
+                ],
             }
         ],
     }
@@ -2197,9 +2329,15 @@ def _route_dispatch(
         if intent == "metric_explain":
             result = _metric_explain_answer(metric)
         elif intent == "trend":
-            result = _trend_answer(
-                db, metric, resolve_date, _route_trend_days(spec, message)
-            )
+            months = _trend_months(message + " 近" + period_hint)
+            if months:
+                result = _monthly_trend_answer(
+                    db, metric, _period_compare_anchor(message, biz_date), months
+                )
+            else:
+                result = _trend_answer(
+                    db, metric, resolve_date, _route_trend_days(spec, message)
+                )
         elif intent == "period_compare":
             result = _period_compare_answer(
                 db,
@@ -3251,7 +3389,17 @@ def chat(
         if trend_metric is None and _is_followup(message):
             trend_metric = _followup_metric(db, history, datasource_id)
         if trend_metric is not None:
-            return _trend_answer(db, trend_metric, resolve_date, _trend_days(message))
+            trend_months = _trend_months(message)
+            if trend_months:
+                return _monthly_trend_answer(
+                    db,
+                    trend_metric,
+                    _period_compare_anchor(message, biz_date or llm_date),
+                    trend_months,
+                )
+            return _trend_answer(
+                db, trend_metric, resolve_date, _trend_days(message)
+            )
 
     understands_metric = find_metric(db, message, datasource_id)
     if understands_metric is not None and any(
