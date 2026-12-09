@@ -492,7 +492,7 @@ def test_end_to_end(tmp_path):
     intents = response.json()
     assert len(intents) >= 30
     names = {item["name"] for item in intents}
-    assert {"metric", "period_compare", "alert_rule_manage", "system", "chitchat"} <= names
+    assert {"metric", "period_compare", "alert_rule_manage", "system", "chitchat", "clarify"} <= names
 
     response = client.post(
         "/api/agent/chat",
@@ -557,3 +557,89 @@ def test_end_to_end(tmp_path):
         )
     finally:
         settings.api_key = ""
+
+
+def test_hybrid_llm_route(monkeypatch):
+    from app.config import settings as app_settings
+    from app.services import agent
+
+    sources = client.get("/api/datasources").json()
+    datasource_id = next(
+        source["id"] for source in sources if source["name"] == "测试风控库"
+    )
+    monkeypatch.setattr(app_settings, "llm_base_url", "http://mock.local")
+
+    monkeypatch.setattr(
+        agent,
+        "_llm_route_spec",
+        lambda *args, **kwargs: {
+            "intent": "metric",
+            "confidence": 0.93,
+            "metric": "不良贷款率",
+        },
+    )
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "帮我分析下风险状况", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    routed = response.json()
+    assert routed["intent"] == "metric"
+    assert "不良贷款率" in routed["answer"]
+    assert routed["sources"][-1]["type"] == "intent_route"
+    assert routed["sources"][-1]["by"] == "llm"
+
+    monkeypatch.setattr(
+        agent,
+        "_llm_route_spec",
+        lambda *args, **kwargs: {
+            "intent": "metric",
+            "confidence": 0.35,
+            "metric": "不良贷款率",
+        },
+    )
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "帮我分析下风险状况", "datasource_id": datasource_id},
+    )
+    clarify = response.json()
+    assert clarify["intent"] == "clarify"
+    assert "可以试试" in clarify["answer"]
+
+    monkeypatch.setattr(
+        agent,
+        "_llm_route_spec",
+        lambda *args, **kwargs: {"intent": "action", "confidence": 0.98},
+    )
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "删除那个东西", "datasource_id": datasource_id},
+    )
+    action_clarify = response.json()
+    assert action_clarify["intent"] == "clarify"
+    assert "操作类" in action_clarify["answer"]
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("mock timeout")
+
+    monkeypatch.setattr(agent, "_llm_route_spec", _boom)
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "帮我分析下风险状况", "datasource_id": datasource_id},
+    )
+    unavailable = response.json()
+    assert unavailable["intent"] == "clarify"
+    assert "智能路由暂不可用" in unavailable["answer"]
+
+
+def test_unmatched_without_llm_returns_help():
+    sources = client.get("/api/datasources").json()
+    datasource_id = next(
+        source["id"] for source in sources if source["name"] == "测试风控库"
+    )
+    response = client.post(
+        "/api/agent/chat",
+        json={"message": "帮我分析下风险状况", "datasource_id": datasource_id},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["intent"] == "help"

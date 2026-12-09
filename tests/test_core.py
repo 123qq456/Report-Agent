@@ -193,3 +193,44 @@ def test_backfill_months_before():
     spring = _months_before(date(2026, 1, 15), 6)
     assert spring[0].isoformat() == "2025-07-31"
     assert spring[-1].isoformat() == "2025-12-31"
+
+
+def test_parse_llm_json_variants():
+    from app.services.agent import _parse_llm_json
+
+    fenced = _parse_llm_json('```json\n{"intent": "metric", "confidence": 0.9}\n```')
+    assert fenced["intent"] == "metric"
+    noisy = _parse_llm_json('前缀 {"intent": "help", "confidence": 0.4} 后缀')
+    assert noisy["confidence"] == 0.4
+    with pytest.raises(ValueError):
+        _parse_llm_json("没有 JSON 的回答")
+
+
+def test_clarify_reply_shape():
+    from app.services.agent import _clarify_reply
+
+    reply = _clarify_reply(
+        {"intent": "action", "confidence": 0.9, "clarification": "要生成哪份报表？"}
+    )
+    assert reply["intent"] == "clarify"
+    assert "要生成哪份报表？" in reply["answer"]
+    assert reply["sources"][0]["clarify"] is True
+
+    fallback = _clarify_reply(None, "智能路由暂不可用")
+    assert fallback["intent"] == "clarify"
+    assert fallback["sources"][0]["error"] == "智能路由暂不可用"
+
+
+def test_trend_days_supports_months():
+    from app.services.agent import _trend_days
+
+    assert _trend_days("最近3个月不良率走势") == 30
+    assert _trend_days("最近 1 个月走势") == 30
+    assert _trend_days("最近 14 天趋势") == 14
+
+
+def test_route_trend_days_prefers_spec_period():
+    from app.services.agent import _route_trend_days
+
+    assert _route_trend_days({"period": "3个月"}, "坏账率这三个月的走势") == 30
+    assert _route_trend_days({"period": "7天"}, "近几天如何") == 7

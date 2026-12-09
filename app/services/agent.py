@@ -1,4 +1,4 @@
-"""智能问答：规则路由优先，可选大模型 NL2SQL 兜底。"""
+"""智能问答：规则路由优先，未命中时由大模型做意图分类（混合路由），必要时 NL2SQL。"""
 import calendar
 import json
 import re
@@ -34,6 +34,8 @@ _METRIC_ALIASES = {
     "不良率": "不良贷款率",
     "不良占比": "不良贷款率",
     "不良贷款": "不良贷款率",
+    "坏账率": "不良贷款率",
+    "坏账": "不良贷款率",
     "逾期率": "M1逾期率",
     "不良余额": "不良贷款余额",
     "客户数": "在贷客户数",
@@ -801,7 +803,8 @@ def _help_text(db, datasource: DataSource | None = None) -> str:
         "8. 定时任务：每天 8 点生成风控日报 / 有哪些定时任务 / 停用测试日报任务 / 最近执行记录\n"
         "9. 数据与系统：有哪些表？/ 借据表有哪些字段？/ 看借据表前 10 行\n"
         "10. 运行信息：有哪些数据源？/ 有哪些通知渠道？/ 系统运行状态 / 最近操作记录\n"
-        "11. 配置大模型后，可用自然语言查询当前数据库中的已同步表（只读 SQL）。\n"
+        "11. 配置大模型后，规则未命中的问题会先做意图分类：高置信度自动处理，"
+        "低置信度反问你一句；确实需要查库时才会生成只读 SQL。\n"
         "12. 月度环比曲线依赖指标历史快照；历史不足时可执行 "
         "python scripts/seed_history.py --datasource <数据源名称> 回补。\n\n"
         f"当前指标：{names}"
@@ -1198,8 +1201,11 @@ def _wants_trend(message: str) -> bool:
     )
 def _trend_days(message: str) -> int:
     matched = re.search(r"(?:最近|近)\s*(\d{1,2})\s*天", message)
+    month_matched = re.search(r"(?:最近|近)\s*(\d{1,2})\s*个?月", message)
     if matched:
         days = int(matched.group(1))
+    elif month_matched:
+        days = int(month_matched.group(1)) * 30
     elif any(word in message for word in ("近两周", "最近两周")):
         days = 14
     elif any(word in message for word in ("近一个月", "最近一个月")):
@@ -1789,7 +1795,450 @@ INTENT_CATALOG = [
     {"name": "nl2sql", "label": "智能查询", "kind": "查询", "examples": ["各城市客户数排名"]},
     {"name": "chitchat", "label": "问候", "kind": "其他", "examples": ["你好"]},
     {"name": "help", "label": "使用帮助", "kind": "其他", "examples": ["你能做什么？"]},
+    {"name": "clarify", "label": "澄清反问", "kind": "其他", "examples": ["帮我看看那个数据咋样"]},
 ]
+
+_ROUTE_CONFIDENCE = 0.7
+_ROUTE_ALLOWED_INTENTS = frozenset(
+    {
+        "metric",
+        "metric_explain",
+        "metric_list",
+        "trend",
+        "period_compare",
+        "period_curve",
+        "compare",
+        "report",
+        "report_list",
+        "report_view",
+        "report_history",
+        "alert",
+        "alert_stats",
+        "alert_check",
+        "alert_rule_list",
+        "job_list",
+        "job_runs",
+        "table",
+        "table_schema",
+        "meta",
+        "datasource",
+        "channel",
+        "system",
+        "audit",
+        "nl2sql",
+        "chitchat",
+        "help",
+    }
+)
+_ROUTE_EXAMPLES = (
+    "昨天的不良贷款率是多少？",
+    "不良贷款率环比曲线",
+    "有哪些告警规则？",
+    "生成风控日报",
+)
+
+
+def _parse_llm_json(content: str) -> dict:
+    text = (content or "").strip()
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if fenced:
+        text = fenced.group(1).strip()
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        matched = re.search(r"\{.*\}", text, re.S)
+        if not matched:
+            raise ValueError("大模型未返回合法 JSON")
+        payload = json.loads(matched.group(0))
+    if not isinstance(payload, dict):
+        raise ValueError("大模型返回的 JSON 不是对象")
+    return payload
+
+
+def _route_confidence(spec: dict) -> float:
+    try:
+        return float((spec or {}).get("confidence") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _llm_route_spec(
+    db,
+    message: str,
+    biz_date: str,
+    datasource_id: int | None,
+    history=None,
+) -> dict:
+    metric_query = select(Metric)
+    if datasource_id is not None:
+        metric_query = metric_query.where(Metric.datasource_id == datasource_id)
+    metrics = db.execute(metric_query).scalars().all()
+    reports = db.execute(select(Report).order_by(Report.id)).scalars().all()
+    tables = _sync_tables(db, datasource_id)
+
+    metric_text = "、".join(f"{metric.name}({metric.code})" for metric in metrics) or "无"
+    report_text = "、".join(report.name for report in reports) or "无"
+    table_text = (
+        "、".join(
+            f"{table.table_name}（{table.table_comment or table.theme or '无说明'}）"
+            for table in tables[:20]
+        )
+        or "无"
+    )
+    intent_lines = [
+        f"- {item['name']}（{item['label']}）：{item['examples'][0]}"
+        for item in INTENT_CATALOG
+        if item["name"] in _ROUTE_ALLOWED_INTENTS
+    ]
+    history_lines = []
+    for turn in (history or [])[-6:]:
+        role = turn.get("role") if isinstance(turn, dict) else getattr(turn, "role", "")
+        content = (
+            turn.get("content") if isinstance(turn, dict) else getattr(turn, "content", "")
+        ) or ""
+        if role in ("user", "assistant") and content:
+            history_lines.append(
+                f"{'用户' if role == 'user' else '助手'}：{str(content)[:120]}"
+            )
+    system = (
+        "你是金融风控报表智能体的意图路由器，只做意图分类和实体抽取，"
+        "不要回答用户问题，也不要生成 SQL。\n"
+        "可选意图及示例：\n"
+        + "\n".join(intent_lines)
+        + "\n其他情况：用户想新建/修改/删除/启停配置，或执行生成报表、告警巡检、"
+        "新建定时任务等操作时，intent 填 action；完全无法判断时 intent 填 unknown。\n"
+        "输出要求：只输出一个 JSON 对象，不要 Markdown 代码块、不要解释。字段：\n"
+        '{"intent": "意图名或 action/unknown", "confidence": 0 到 1 的小数, '
+        '"metric": "单个指标名或空串", "metrics": ["需要对比的指标名"], '
+        '"report": "报表名或空串", "table": "表名或空串", '
+        '"period": "环比/同比/上月/上周/最近7天/6个月等时间口径或空串", '
+        '"rows": 预览行数（数字，可省略）, "clarification": "不确定时给用户的简短追问"}'
+    )
+    user = (
+        f"可用指标：{metric_text}\n可用报表：{report_text}\n可用数据表：{table_text}\n"
+        + ("最近对话：\n" + "\n".join(history_lines) + "\n" if history_lines else "")
+        + f"业务日期：{biz_date}\n用户问题：{message}"
+    )
+    headers = {"Content-Type": "application/json"}
+    if settings.llm_api_key:
+        headers["Authorization"] = f"Bearer {settings.llm_api_key}"
+    response = httpx.post(
+        f"{settings.llm_base_url}/chat/completions",
+        headers=headers,
+        json={
+            "model": settings.llm_model,
+            "temperature": 0,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        },
+        timeout=min(settings.llm_timeout, 30),
+        trust_env=False,
+    )
+    response.raise_for_status()
+    content = response.json()["choices"][0]["message"]["content"] or ""
+    return _parse_llm_json(content)
+
+
+def _route_metric_by_name(
+    db, name: str, datasource_id: int | None
+) -> Metric | None:
+    name = (name or "").strip()
+    if not name:
+        return None
+    query = select(Metric)
+    if datasource_id is not None:
+        query = query.where(Metric.datasource_id == datasource_id)
+    metrics = db.execute(query).scalars().all()
+    lowered = name.lower()
+    for metric in metrics:
+        if metric.name == name or metric.code.lower() == lowered:
+            return metric
+    return find_metric(db, name, datasource_id)
+
+
+def _route_metric(
+    db, spec, message: str, datasource_id: int | None, history=None
+) -> Metric | None:
+    metric = _route_metric_by_name(
+        db, str((spec or {}).get("metric") or ""), datasource_id
+    )
+    if metric is None:
+        metric = find_metric(db, message, datasource_id)
+    if metric is None and history:
+        metric = _followup_metric(db, history, datasource_id)
+    return metric
+
+
+def _route_metrics(db, spec, message: str, datasource_id: int | None) -> list[Metric]:
+    names = (spec or {}).get("metrics") or []
+    if isinstance(names, str):
+        names = [names]
+    resolved: list[Metric] = []
+    for name in names:
+        metric = _route_metric_by_name(db, str(name), datasource_id)
+        if metric is not None and all(metric.id != item.id for item in resolved):
+            resolved.append(metric)
+    if len(resolved) < 2:
+        fallback = find_metrics(db, message, datasource_id)
+        if len(fallback) >= 2:
+            return fallback
+    return resolved
+
+
+def _route_report(db, spec, message: str) -> Report | None:
+    name = str((spec or {}).get("report") or "").strip()
+    reports = db.execute(select(Report).order_by(Report.id)).scalars().all()
+    if name:
+        for report in reports:
+            if report.name == name:
+                return report
+        for report in reports:
+            if report.name in name or name in report.name:
+                return report
+    for report in reports:
+        if report.name in message:
+            return report
+    return reports[0] if len(reports) == 1 else None
+
+
+def _route_table(db, spec, message: str, datasource_id: int | None) -> TableMeta | None:
+    name = str((spec or {}).get("table") or "").strip().lower()
+    tables = _sync_tables(db, datasource_id)
+    if name:
+        for table in tables:
+            table_name = (table.table_name or "").lower()
+            if table_name and (table_name == name or table_name in name):
+                return table
+    lowered = (message or "").lower()
+    for table in sorted(tables, key=lambda item: len(item.table_name), reverse=True):
+        if table.table_name and table.table_name.lower() in lowered:
+            return table
+    for table in tables:
+        comment = (table.table_comment or "").replace("表", "").strip()
+        if comment and comment in message:
+            return table
+    for table in tables:
+        if table.theme and table.theme != "其他" and table.theme in message:
+            return table
+    return None
+
+
+def _clarify_reply(spec: dict | None, reason: str | None = None) -> dict:
+    spec = spec or {}
+    clarification = str(spec.get("clarification") or "").strip()
+    if clarification:
+        head = f"我还不能确定你的意思：{clarification}"
+    elif reason:
+        head = f"我还不能确定你的意思（{reason}）。"
+    else:
+        head = "我还不能确定你的意思。"
+    answer = head + "\n可以试试：" + "；".join(_ROUTE_EXAMPLES) + "。"
+    if spec:
+        source = {
+            "type": "intent_route",
+            "by": "llm",
+            "intent": str(spec.get("intent") or "unknown"),
+            "confidence": round(_route_confidence(spec), 2),
+            "clarify": True,
+        }
+    else:
+        source = {"type": "intent_route", "error": reason or "router_unavailable"}
+    return {"intent": "clarify", "answer": answer, "data": None, "sources": [source]}
+
+
+def _route_period_text(spec, message: str) -> str:
+    period = str((spec or {}).get("period") or "")
+    for word in ("同比", "上月", "上周", "环比"):
+        if word in period:
+            return word
+    for word in ("同比", "上月", "上周", "环比"):
+        if word in message:
+            return word
+    return "环比"
+
+
+def _route_trend_days(spec, message: str) -> int:
+    period = str((spec or {}).get("period") or "")
+    matched = re.search(r"(\d{1,2})\s*个?月", period)
+    if matched:
+        return max(2, min(int(matched.group(1)) * 30, 30))
+    if "半年" in period or "一年" in period:
+        return 30
+    return _trend_days(message + " " + period)
+
+
+def _route_dispatch(
+    db,
+    spec,
+    message: str,
+    resolve_date: str,
+    biz_date: str | None,
+    datasource_id: int | None,
+    datasource: DataSource | None,
+    history=None,
+) -> dict:
+    intent = str((spec or {}).get("intent") or "").strip().lower()
+    confidence = _route_confidence(spec)
+    if intent == "action":
+        return _clarify_reply(
+            spec,
+            "这是操作类请求，我没有直接执行；请用更明确的指令，例如："
+            "停用测试日报任务、删除不良率超阈值规则",
+        )
+    if intent not in _ROUTE_ALLOWED_INTENTS:
+        return _clarify_reply(spec, "这是未支持的意图，请用更明确的指令")
+    if confidence < _ROUTE_CONFIDENCE:
+        return _clarify_reply(spec)
+
+    result = None
+    period_hint = str((spec or {}).get("period") or "")
+    if intent in ("metric", "metric_explain", "trend", "period_compare", "period_curve"):
+        metric = _route_metric(db, spec, message, datasource_id, history)
+        if metric is None:
+            return _clarify_reply(spec, "没找到对应指标")
+        if intent == "metric_explain":
+            result = _metric_explain_answer(metric)
+        elif intent == "trend":
+            result = _trend_answer(
+                db, metric, resolve_date, _route_trend_days(spec, message)
+            )
+        elif intent == "period_compare":
+            result = _period_compare_answer(
+                db,
+                metric,
+                _period_compare_anchor(message, biz_date),
+                f"{metric.name} {_route_period_text(spec, message)}",
+            )
+        elif intent == "period_curve":
+            result = _period_curve_answer(
+                db,
+                metric,
+                _period_compare_anchor(message, biz_date),
+                _curve_months(message + " " + period_hint),
+            )
+        else:
+            result = _metric_answer(db, metric, resolve_date)
+    elif intent == "compare":
+        metrics = _route_metrics(db, spec, message, datasource_id)
+        if len(metrics) < 2:
+            return _clarify_reply(spec, "对比至少需要两个指标")
+        result = _compare_answer(db, metrics, resolve_date)
+    elif intent == "report":
+        report = _route_report(db, spec, message)
+        if report is None:
+            return _clarify_reply(spec, "没找到指定报表")
+        wants_generate = any(
+            word in message for word in ("生成", "出", "跑", "来一份", "执行")
+        )
+        if not wants_generate and report.name not in message:
+            return _clarify_reply(spec, "要生成哪份报表？")
+        result = _report_answer(db, report, resolve_date)
+    elif intent == "report_list":
+        result = _report_list_answer(db, "有哪些报表")
+    elif intent == "report_view":
+        report = _route_report(db, spec, message)
+        if report is None:
+            return _clarify_reply(spec, "没找到指定报表")
+        result = _report_view_answer(db, f"{report.name}包含哪些指标")
+    elif intent == "report_history":
+        report = _route_report(db, spec, message)
+        if report is None:
+            result = _report_history_answer(db, "报表生成记录")
+        else:
+            result = _report_history_answer(db, f"{report.name}最近生成记录")
+    elif intent == "alert":
+        result = _alert_answer(db, datasource_id)
+    elif intent == "alert_stats":
+        period = next(
+            (word for word in ("今天", "今日", "本周", "本月") if word in message), ""
+        )
+        result = _alert_stats_answer(db, "告警统计" + period, datasource_id)
+    elif intent == "alert_check":
+        result = _alert_check_answer(db, resolve_date, datasource_id)
+    elif intent == "alert_rule_list":
+        result = _alert_rule_list_answer(db, "查看告警规则列表", datasource_id)
+    elif intent == "job_list":
+        result = _job_list_answer(db, "有哪些定时任务")
+    elif intent == "job_runs":
+        result = _job_runs_answer(db, "最近任务执行记录")
+    elif intent == "table":
+        table = _route_table(db, spec, message, datasource_id)
+        if table is None:
+            return _clarify_reply(spec, "没找到指定数据表")
+        try:
+            rows = max(1, min(int((spec or {}).get("rows")), 50))
+        except (TypeError, ValueError):
+            rows = 10
+        result = _table_preview_answer(
+            db, f"查看 {table.table_name} 表前 {rows} 行", datasource, datasource_id
+        )
+    elif intent == "table_schema":
+        table = _route_table(db, spec, message, datasource_id)
+        if table is None:
+            return _clarify_reply(spec, "没找到指定数据表")
+        result = _table_schema_answer(db, f"{table.table_name} 有哪些字段", datasource)
+    elif intent == "meta":
+        result = _table_list_answer(db, datasource)
+    elif intent == "datasource":
+        result = _datasource_list_answer(db, "有哪些数据源")
+    elif intent == "channel":
+        result = _channel_list_answer(db, "有哪些通知渠道")
+    elif intent == "system":
+        result = _system_status_answer(db, "系统运行状态")
+    elif intent == "audit":
+        result = _audit_list_answer(db, "最近操作记录")
+    elif intent == "nl2sql":
+        result = _nl2sql_answer(db, message, resolve_date, datasource_id)
+    elif intent in ("chitchat", "help"):
+        result = _chitchat_answer(message) or {
+            "intent": "help",
+            "answer": _help_text(db, datasource),
+            "data": None,
+            "sources": [],
+        }
+
+    if result is None:
+        return _clarify_reply(spec, "没有匹配到可执行的查询")
+    result.setdefault("sources", [])
+    result["sources"].append(
+        {
+            "type": "intent_route",
+            "by": "llm",
+            "intent": intent,
+            "confidence": round(confidence, 2),
+            "model": settings.llm_model,
+        }
+    )
+    return result
+
+
+def _llm_route_answer(
+    db,
+    message: str,
+    resolve_date: str,
+    biz_date: str | None,
+    datasource_id: int | None,
+    datasource: DataSource | None,
+    history=None,
+) -> dict | None:
+    if not settings.llm_base_url:
+        return None
+    try:
+        spec = _llm_route_spec(db, message, resolve_date, datasource_id, history)
+    except Exception as exc:  # noqa: BLE001
+        return _clarify_reply(None, f"智能路由暂不可用：{str(exc)[:120]}")
+    return _route_dispatch(
+        db,
+        spec,
+        message,
+        resolve_date,
+        biz_date,
+        datasource_id,
+        datasource,
+        history,
+    )
 
 
 def _table_reply(
@@ -2733,9 +3182,11 @@ def chat(
     if preview is not None:
         return preview
 
-    nl2sql_result = _nl2sql_answer(db, message, resolve_date, datasource_id)
-    if nl2sql_result is not None:
-        return nl2sql_result
+    route_result = _llm_route_answer(
+        db, message, resolve_date, biz_date, datasource_id, datasource, history
+    )
+    if route_result is not None:
+        return route_result
 
     chitchat_fallback = _chitchat_answer(message)
     if chitchat_fallback is not None:
